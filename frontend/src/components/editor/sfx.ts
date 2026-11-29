@@ -176,7 +176,9 @@ function warpBlock(b: Block, w: W7 | null): Block {
 
 //글자별 서식 (By letter): 줄마다 글자마다 [폰트 또는 null(전체 값), 크기 배율, 뒤틀기 또는 null(전체 값)·"off"(없음), 색 묶음 번호]
 type Per = [string | null, number, W7 | null | "off", number][][];
-type St = { font: string; skew: number; small: number; stretch: number; rotate: number; color: string; outline: string | null; edge?: number; cap: number; size?: number; warp: W7 | null; line?: string; per?: Per | null; groups?: Grp[] | null };
+type St = { font: string; skew: number; small: number; stretch: number; color: string; outline: string | null; edge?: number; cap: number; size?: number; warp: W7 | null; line?: string; per?: Per | null; groups?: Grp[] | null; dir?: "h" | "v" };
+//세로쓰기인가: Direction 으로 정했으면 그대로 (11-29), 아니면 자리가 세로로 길고 한 줄에 두 글자 이상일 때 (알파벳 한 줄은 늘 가로)
+const isVert = (st: St, lines: string[][], rw: number, rh: number) => (st.dir ? st.dir === "v" : !st.line && rh > rw * 1.1 && Math.max(...lines.map((l) => l.length)) > 1);
 //색 묶음: [글자색, 테두리색 또는 null, 그 글자의 테두리 두께(px) 또는 null(상자 값)]
 type Grp = [string, string | null, number | null];
 
@@ -268,14 +270,8 @@ function shapeOf(st: St, lines: string[][], vertical: boolean, rot: number, with
   return b;
 }
 
-//글자를 직사각형(rect: 페이지 좌표) 가운데에 놓고, 돌린 채로 같은 배율로 키우다가 직사각형에 닿으면 멈춘다 → 그렇게 그려질 자리 (페이지 좌표)
-function rectRegion(rect: number[], lines: string[][], st: St) {
-  const [cx, cy, rw, rh] = rect;
-  const vertical = !st.line && rh > rw * 1.1 && Math.max(...lines.map((l) => l.length)) > 1;
-  const flat = shapeOf(st, lines, vertical, 0, false), turned = shapeOf(st, lines, vertical, st.rotate, false);
-  const k = Math.min(rw / flat.w, rh / flat.h), bw = turned.w * k, bh = turned.h * k;
-  return [cx - bw / 2, cy - bh / 2, cx + bw / 2, cy + bh / 2];
-}
+//원본 글자 직사각형(rect: 가운데 x, 가운데 y, 돌리기 전 폭, 높이) → 돌리기 전 자리 [x1, y1, x2, y2] (페이지 좌표). 그릴 때 이 자리를 기울기만큼 돌린다 (11-29)
+const rectRegion = ([cx, cy, rw, rh]: number[]) => [cx - rw / 2, cy - rh / 2, cx + rw / 2, cy + rh / 2];
 
 //색을 입힌 캔버스 (흰 글자 → color)
 function tint(l: HTMLCanvasElement, color: string) {
@@ -287,12 +283,14 @@ function tint(l: HTMLCanvasElement, color: string) {
   return c;
 }
 
-//글자 덩어리를 region(페이지 좌표) 가운데에 그린다. clip 이 있으면 그 밖은 안 그린다. → 글자가 놓인 자리 [x1, y1, x2, y2] 와 폰트 px (Size px 와 같은 잣대)
-function renderBox(ctx: CanvasRenderingContext2D, lines: string[][], st: St, region: number[], clip?: number[]) {
+//글자 덩어리를 region 가운데에 그린다. region = 돌리기 전 자리 [x1, y1, x2, y2] (페이지 좌표), ang = 그 자리를 가운데를 축으로 돌린 각도(도, 시계 방향 +) (11-29).
+//글자는 돌리지 않은 채로 자리에 맞춘 뒤 자리와 같이 돌려서 그린다. clip 이 있으면 그 밖은 안 그린다.
+//→ 글자가 놓인 자리 [가운데 x, 가운데 y, 폭, 높이] (돌리기 전 크기), 폰트 px (Size px 와 같은 잣대), 테두리 두께, 세로쓰기(1/0)
+function renderBox(ctx: CanvasRenderingContext2D, lines: string[][], st: St, region: number[], clip?: number[], ang = 0) {
   const [x1, y1, x2, y2] = region, rw = Math.max(8, x2 - x1), rh = Math.max(8, y2 - y1);
-  const vertical = !st.line && rh > rw * 1.1 && Math.max(...lines.map((l) => l.length)) > 1;
-  const m0 = shapeOf(st, lines, vertical, st.rotate);
-  const ref = st.per ? shapeOf(st, lines, vertical, st.rotate, false) : m0;
+  const vertical = isVert(st, lines, rw, rh);
+  const m0 = shapeOf(st, lines, vertical, 0);
+  const ref = st.per ? shapeOf(st, lines, vertical, 0, false) : m0;
   const cell = (vertical ? ref.w : ref.h) / Math.max(1, lines.length);   // 글자 한 칸의 크기(px, 배율 1)
   let k: number;
   if (st.size) k = st.size / EM;   // Size px 를 정했으면 상자에 맞추지 않고 그 크기로 (넘쳐도 그대로)
@@ -303,10 +301,12 @@ function renderBox(ctx: CanvasRenderingContext2D, lines: string[][], st: St, reg
   }
   const m = resize(m0, Math.max(1, Math.floor(m0.w * k)), Math.max(1, Math.floor(m0.h * k)));
   const size = cell * k, edge = st.edge ?? Math.round(Math.min(4, Math.max(0.35, size * 0.055)) * 10) / 10;   // 테두리 = 사용자가 정한 두께, 없으면 글자 크기의 5.5% (0.35~4px)
-  const px = Math.floor((x1 + x2) / 2 - m.w / 2), py = Math.floor((y1 + y2) / 2 - m.h / 2);
+  const cx = (x1 + x2) / 2, cy = (y1 + y2) / 2, px = -Math.floor(m.w / 2), py = -Math.floor(m.h / 2);
   const groups: Grp[] = st.per && st.groups ? st.groups : [[st.color, st.outline, null]];
   ctx.save();
   if (clip) { ctx.beginPath(); ctx.rect(clip[0], clip[1], clip[2], clip[3]); ctx.clip(); }
+  ctx.translate(cx, cy);
+  if (ang) ctx.rotate((ang * Math.PI) / 180);
   groups.forEach(([, o, e], g) => {   // 묶음마다 테두리를 먼저 다 칠하고 그 위에 글자를 칠한다
     const r = Math.round(e ?? edge);
     if (!o || (e ?? edge) <= 0) return;
@@ -315,7 +315,7 @@ function renderBox(ctx: CanvasRenderingContext2D, lines: string[][], st: St, reg
   });
   groups.forEach(([c], g) => ctx.drawImage(tint(m.layers[g], c), px, py));
   ctx.restore();
-  return [px, py, px + m.w, py + m.h, EM * k, edge];
+  return [cx, cy, m.w, m.h, EM * k, edge, vertical ? 1 : 0];
 }
 
 //번역문을 줄로 나눈다: 띄어쓰기가 있으면 그대로 줄, 없으면 영역 비율에 맞게 k 글자씩 (한 줄에 최대 6)
@@ -395,42 +395,46 @@ export function drawSfx(ctx: CanvasRenderingContext2D, contents: Content[], W: n
     const color = c.color_set || L.color || "#000000";
     const auto = contrast(color, "#ffffff") >= 3 ? "#ffffff" : "#111111";   //두께는 edge_set (0 = 없음). 예전 저장분의 stroke_set null = 테두리 없음
     const outline = typeof c.stroke_set === "string" ? c.stroke_set : c.stroke_set === null && c.edge_set === undefined ? null : auto;
-    const st: St = { font: it.font, skew: 0, small: SMALL, stretch: L.stretch ?? 1, rotate: L.tilt ?? 0, color, outline, edge: c.edge_set, cap: L.cap ?? 0, size: c.size, warp: warpOf(c.warp) };
+    const st: St = { font: it.font, skew: 0, small: SMALL, stretch: L.stretch ?? 1, color, outline, edge: c.edge_set, cap: L.cap ?? 0, size: c.size, warp: warpOf(c.warp), dir: c.dir };
     const [bx1, by1, bx2, by2] = it.box, bw = bx2 - bx1, bh = by2 - by1;
     let rect = L.rect ?? null, region = it.region, lines = it.lines, wide = false;
-    if (o.alphabet) {   // 알파벳·키릴 문자: 대문자 한 줄로, 언제나 가로로 쓴다
-      const text = c.translated!.toUpperCase().split(/\s+/).map((w) => [...w].filter((ch) => hasChar(st.font, ch)).join("")).join(" ").trim();   //폰트에 없는 글자(♡ 등)는 뺀다
+    if (o.alphabet) {   // 알파벳·키릴 문자: 대문자 한 줄로 가로로 쓴다. Direction 으로 세로쓰기면 단어마다 대문자를 위에서 아래로 쌓는다 (첫 단어가 오른쪽)
+      const words = c.translated!.toUpperCase().split(/\s+/).map((w) => [...w].filter((ch) => hasChar(st.font, ch)).join("")).filter(Boolean);   //폰트에 없는 글자(♡ 등)는 뺀다
+      const text = words.join(" ");
       if (!text) continue;
       const [rw, rh] = rect ? [rect[2], rect[3]] : [(region[2] - region[0]) * bw, (region[3] - region[1]) * bh];
-      wide = rh > rw * 1.1 && text.length > 1;   // 세로로 긴 자리: 가로·세로를 바꿔(가운데는 그대로) 가로로 쓴다
-      if (wide && rect) rect = [rect[0], rect[1], rect[3], rect[2]];
+      wide = rh > rw * 1.1 && text.length > 1;   // 세로로 긴 자리: 가로·세로를 바꿔(가운데는 그대로) 가로로 쓴다 (돌리지 않음)
+      if (c.dir === "v") { lines = words.map((w) => [...w]); st.small = 1; }
+      else if (wide && rect) rect = [rect[0], rect[1], rect[3], rect[2]];
       else if (wide) {
         const cx = ((region[0] + region[2]) / 2) * bw, cy = ((region[1] + region[3]) / 2) * bh;
         region = [(cx - rh / 2) / bw, (cy - rw / 2) / bh, (cx + rh / 2) / bw, (cy + rw / 2) / bh];
       }
-      Object.assign(st, { line: text, rotate: wide ? 0 : st.rotate, skew: o.skew?.[st.font] ?? 0 });
-      lines = [[...text]];
+      if (c.dir !== "v") { Object.assign(st, { line: text, skew: o.skew?.[st.font] ?? 0 }); lines = [[...text]]; }
     }
-    let q: number[] | null = null, at: number[] | undefined;
+    //자리를 돌린 각도 (도, 시계 방향 +, 11-29): 사용자가 돌렸으면 그 각도, 아니면 원본에서 잰 기울기 (tilt 는 반시계 +). 가로로 바꿔 쓰는 알파벳은 0
+    const ang = c.rotate_set ?? (wide ? 0 : -(L.tilt ?? 0));
+    let q: number[] | null = null, at: number[] | undefined, reg: number[] = [];   //reg = 글자를 맞춰 넣은 자리 (화면의 파란 테두리, 11-29)
     if (c.box) {   // 사용자가 손잡이로 정한 글자 자리: 그 자리 모양으로 줄을 다시 나누고 그 안에 맞춰 그린다 (자리 밖으로도 나갈 수 있다)
       const [x1, y1, x2, y2] = c.box;
-      if (!st.line) { const l = splitLines(c.translated!, [0, 0, 1, 1], Math.max(8, x2 - x1), Math.max(8, y2 - y1)); if (l.length) lines = l; }
+      if (!st.line && !o.alphabet) { const l = splitLines(c.translated!, [0, 0, 1, 1], Math.max(8, x2 - x1), Math.max(8, y2 - y1)); if (l.length) lines = l; }
       q = [x1 + dx, y1 + dy, x2 + dx, y2 + dy];
     }
     if (!st.line) [st.per, st.groups] = charPlan(c, lines, color, outline);
     if (!c.box) {
-      const r = rect ? rectRegion(rect, lines, st).map((v, i) => (i % 2 ? (v - by1) / bh : (v - bx1) / bw)) : region;
+      const r = rect ? rectRegion(rect).map((v, i) => (i % 2 ? (v - by1) / bh : (v - bx1) / bw)) : region;
+      reg = [bx1 + r[0] * bw, by1 + r[1] * bh, bx1 + r[2] * bw, by1 + r[3] * bh];
       if (st.size || dx || dy || wide) {   // 크기를 정했거나 옮긴 글자, 가로로 넘치는 알파벳은 상자 밖으로 나갈 수 있다 (자리는 같은 가운데 + move)
         q = [bx1 + r[0] * bw + dx, by1 + r[1] * bh + dy, bx1 + r[2] * bw + dx, by1 + r[3] * bh + dy];
         if (wide) {   // 페이지 밖으로는 안 나가게
           const shift = q[0] < 0 ? -q[0] : q[2] > W ? W - q[2] : 0;
           [q[0], q[2]] = q[2] - q[0] >= W ? [0, W] : [q[0] + shift, q[2] + shift];
         }
-      } else at = renderBox(ctx, lines, st, [bx1 + r[0] * bw, by1 + r[1] * bh, bx1 + r[2] * bw, by1 + r[3] * bh], [bx1, by1, bw, bh]);   // 나머지는 상자 안에만
+      } else at = renderBox(ctx, lines, st, reg, [bx1, by1, bw, bh], ang);   // 나머지는 상자 안에만
     }
-    if (q) at = renderBox(ctx, lines, st, q);
-    const [l, t, rr, b, fp, ew] = at!;
-    frames.set(c.id, { cx: (l + rr) / 2, cy: (t + b) / 2, x: (l - rr) / 2, y: (t - b) / 2, w: rr - l, h: b - t, angle: 0, size: fp, font: st.font, edge: st.outline ? ew : 0 });
+    if (q) at = renderBox(ctx, lines, st, q, undefined, ang);
+    const [cx, cy, w, h, fp, ew, v] = at!;
+    frames.set(c.id, { cx, cy, x: -w / 2, y: -h / 2, w, h, angle: ang, size: fp, font: st.font, edge: st.outline ? ew : 0, v: !!v, box: q ?? reg });
   }
   return frames;
 }

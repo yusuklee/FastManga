@@ -55,11 +55,15 @@ const fontSpec = (size: number, family: string) => `${WEIGHT} ${size}px "${famil
 const WORD = /[\p{L}\p{N}'’]/u, CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 const inWord = (a: string, b: string) => WORD.test(a) && WORD.test(b) && !CJK.test(a) && !CJK.test(b);
 
-//글을 줄로 나눈다 (i 번째 줄 폭 = widthAt(i)). \n 은 무조건 줄바꿈. 띄어쓰기와 하이픈 뒤(T- / Teacher)에서 줄을 바꾼다. broke = 단어 하나가 잘렸음
-function wrap(ctx: CanvasRenderingContext2D, text: string, widthAt: (i: number) => number) {
+//세로쓰기 줄 길이: 글자마다 한 칸(글자 크기), 띄어쓰기는 0.4칸
+const SPACE_V = 0.4;
+const vlen = (s: string, size: number) => [...s].reduce((a, ch) => a + (ch === " " ? SPACE_V : 1) * size, 0);
+
+//글을 줄로 나눈다 (i 번째 줄 폭 = widthAt(i), 줄 길이 = meas). \n 은 무조건 줄바꿈. 띄어쓰기와 하이픈 뒤(T- / Teacher)에서 줄을 바꾼다. broke = 단어 하나가 잘렸음
+function wrap(ctx: CanvasRenderingContext2D, text: string, widthAt: (i: number) => number, meas = (s: string) => ctx.measureText(s).width) {
   const lines: string[] = [];
   let broke = false;
-  const fits = (s: string) => ctx.measureText(s).width <= widthAt(lines.length);
+  const fits = (s: string) => meas(s) <= widthAt(lines.length);
   for (const para of text.split("\n")) {
     let line = "";
     for (const word of para.split(" ")) {
@@ -87,7 +91,8 @@ function wrap(ctx: CanvasRenderingContext2D, text: string, widthAt: (i: number) 
 //영역에 맞는 글자 크기와 줄 목록. 이분 탐색으로 맞는 최대 크기를 찾는다
 //shape 가 있으면 (말풍선 안쪽을 줄마다 잰 폭·가운데) 각 줄이 그 줄 높이의 폭 안에 들어가야 맞는 것으로 본다
 type Shape = { left: Float32Array; right: Float32Array };
-function layout(ctx: CanvasRenderingContext2D, text: string, family: string, start: number, w: number, h: number, shape?: Shape, cy = h / 2) {
+//vert = 세로쓰기: 줄(세로줄) 길이 ≤ 높이, 줄 수 × 줄 간격 ≤ 폭. 말풍선 모양은 안 쓴다
+function layout(ctx: CanvasRenderingContext2D, text: string, family: string, start: number, w: number, h: number, shape?: Shape, cy = h / 2, vert = false) {
   const slot = (n: number, i: number, step: number) => {
     const top = cy - (n * step) / 2 + i * step;
     if (!shape) return { width: w, center: w / 2 };
@@ -101,6 +106,11 @@ function layout(ctx: CanvasRenderingContext2D, text: string, family: string, sta
   const tryFit = (size: number) => {
     ctx.font = fontSpec(size, family);
     const step = size * LINE_HEIGHT;
+    if (vert) {
+      const r = wrap(ctx, text, () => h, (s) => vlen(s, size));
+      const ok = !r.broke && r.lines.length * step <= w + 0.5 && r.lines.every((l) => vlen(l, size) <= h + 0.5);
+      return { ok, lines: r.lines, centers: undefined as number[] | undefined };
+    }
     let r = wrap(ctx, text, () => w);
     for (let k = 0; shape && k < 3; k++) {
       const n = r.lines.length;
@@ -110,7 +120,7 @@ function layout(ctx: CanvasRenderingContext2D, text: string, family: string, sta
     const lines = r.lines, n = lines.length;
     const slots = lines.map((_, i) => slot(n, i, step));
     const ok = !r.broke && cy - (n * step) / 2 >= -0.5 && cy + (n * step) / 2 <= h + 0.5 && lines.every((l, i) => ctx.measureText(l).width <= slots[i].width + 0.5);
-    return { ok, lines, centers: slots.map((sl) => sl.center) };
+    return { ok, lines, centers: slots.map((sl) => sl.center) as number[] | undefined };
   };
   //원문 크기(start)부터: 단어가 잘리거나 넘치면 줄인다 (11-29). 가장 작은 크기에서도 안 되면 그 크기로 잘라서 쓴다
   let lo = MIN_SIZE, hi = Math.max(MIN_SIZE, Math.round(start));
@@ -248,7 +258,7 @@ export function contrast(a: string, b: string) {
 }
 
 //화면에 그려진 번역 글자 하나의 자리: (cx, cy) 를 축으로 angle(도, 시계 방향) 만큼 돌린 좌표에서 (x, y) 부터 w×h. 이 자리를 눌러 글자를 고르고 끌어 옮긴다
-export type Frame = { cx: number; cy: number; x: number; y: number; w: number; h: number; angle: number; size?: number; font?: string; edge?: number };   //size·font·edge: 그려진 글자 크기(px)·폰트·테두리 두께(px). 휠로 키울 때 지금 크기, TEXT 칸에 보이는 값
+export type Frame = { cx: number; cy: number; x: number; y: number; w: number; h: number; angle: number; size?: number; font?: string; edge?: number; v?: boolean; box?: number[] };   //box = 글자를 맞춰 넣는 자리 [x1, y1, x2, y2] (돌리기 전, 페이지 좌표). 화면의 파란 테두리   //size·font·edge: 그려진 글자 크기(px)·폰트·테두리 두께(px). 휠로 키울 때 지금 크기, TEXT 칸에 보이는 값. v = 세로쓰기로 그렸음 (Direction 버튼)
 
 //돌려주는 것: 상자 id → 그 번역문이 그려진 자리
 export function renderPage(
@@ -286,14 +296,16 @@ export function renderPage(
     const shape = !c.bubble || c.box ? undefined : rows ? maskShape(rows, Math.round(x1 - c.bubble_area![0]), Math.round(y1 - c.bubble_area![1]), w, h) : bubbleShape(ctx, x1, y1, w, h);
     //글은 원래 글자 상자의 세로 가운데를 기준으로 쌓는다 (말풍선 둘이 한 모양으로 잡혀도 제 말풍선 자리에. 말풍선 밖 줄은 폭이 0이라 안 쓴다)
     const cy = c.box ? h / 2 : Math.min(h, Math.max(0, (c.pos[1] + c.pos[3]) / 2 - y1));
+    const vert = c.dir === "v";   //세로쓰기 (Direction, 11-29): 글자를 위에서 아래로 쌓고, 첫 줄이 오른쪽
     const { size, lines, centers } = c.size
-      ? { size: c.size, lines: (ctx.font = fontSpec(c.size, family), wrap(ctx, c.translated!, () => w).lines), centers: undefined as number[] | undefined }
-      : layout(ctx, c.translated!, family, c.font_size ?? Math.min(w, h), w, h, shape, cy);
+      ? { size: c.size, lines: (ctx.font = fontSpec(c.size, family), vert ? wrap(ctx, c.translated!, () => h, (s) => vlen(s, c.size!)) : wrap(ctx, c.translated!, () => w)).lines, centers: undefined as number[] | undefined }
+      : layout(ctx, c.translated!, family, c.font_size ?? Math.min(w, h), w, h, vert ? undefined : shape, cy, vert);
 
     ctx.font = fontSpec(size, family);
     const step = size * LINE_HEIGHT;
     //원본 줄이 기울어져 있으면(angle, 시계 방향 +) 상자 가운데를 축으로 돌려서 찍는다. 사용자가 끌어 옮겼으면(move) 그만큼 옮긴다
-    const ox = x1 + w / 2 + (c.move?.[0] ?? 0), oy = y1 + cy + (c.move?.[1] ?? 0), rot = c.angle ?? 0;
+    const [mvx, mvy] = c.move ?? [0, 0];
+    const ox = x1 + w / 2 + (c.move?.[0] ?? 0), oy = y1 + cy + (c.move?.[1] ?? 0), rot = c.rotate_set ?? c.angle ?? 0;   //사용자가 돌렸으면 그 각도 (11-29)
     ctx.save();
     ctx.translate(ox, oy);
     if (rot) ctx.rotate((rot * Math.PI) / 180);
@@ -309,15 +321,41 @@ export function renderPage(
     //글자별 서식 (By letter): 줄의 글자를 번역문의 글자 자리에 차례로 맞춘다 (줄 나누기가 뺀 띄어쓰기는 건너뛴다). ch 가 그 자리 글자와 다르면 안 쓴다
     const txt = c.translated ?? "";
     const own = new Map(Object.entries(c.chars ?? {}).filter(([k, v]) => (txt[Number(k)] ?? "").toLocaleUpperCase() === v.ch.toLocaleUpperCase()).map(([k, v]) => [Number(k), v]));
+    let p = 0;
+    const glyphs = (line: string) => [...line].map((ch) => {
+      while (p < txt.length && txt[p].toLocaleUpperCase() !== ch.toLocaleUpperCase()) p++;
+      const o = own.get(p++);
+      return { ch, sz: size * (o?.scale ?? 1), spec: fontSpec(size * (o?.scale ?? 1), o?.font ?? family), fill: o?.color_set ?? color, line: o?.stroke_set === null ? null : o?.stroke_set ?? line0, ew: o?.edge_set ?? edge };
+    });
+    if (vert) {   //세로쓰기: 줄마다 글자를 위에서 아래로 (줄 가운데 맞춤), 줄은 오른쪽부터. 키운 글자가 있는 줄은 그만큼 넓다
+      const cols = lines.map(glyphs);
+      const adv = (g: { ch: string; sz: number }) => (g.ch === " " ? SPACE_V : 1) * g.sz;
+      const colW = cols.map((r) => Math.max(step, ...r.map((g) => g.sz * LINE_HEIGHT)));
+      const W0 = colW.reduce((a, b) => a + b, 0), lens = cols.map((r) => r.reduce((a, g) => a + adv(g), 0)), H0 = Math.max(0, ...lens);
+      const colX = colW.map((cw, i) => W0 / 2 - colW.slice(0, i).reduce((a, b) => a + b, 0) - cw / 2);
+      let spec = "";
+      const pass = (outline: boolean) => cols.forEach((r, i) => {
+        let y = -lens[i] / 2;
+        r.forEach((g) => {
+          if (g.ch !== " ") {
+            if (g.spec !== spec) ctx.font = spec = g.spec;
+            const gy = y + adv(g) / 2;
+            if (outline && g.line && g.ew > 0) { ctx.strokeStyle = g.line; ctx.lineWidth = 2 * g.ew; ctx.strokeText(g.ch, colX[i], gy); }
+            if (!outline) { ctx.fillStyle = g.fill; ctx.fillText(g.ch, colX[i], gy); }
+          }
+          y += adv(g);
+        });
+      });
+      pass(true);   // 테두리를 먼저 다 그리고 그 위에 글자
+      pass(false);
+      frames.set(c.id, { cx: ox, cy: oy, x: -W0 / 2, y: -H0 / 2, w: W0, h: H0, angle: rot, size, font: family, edge, v: true, box: [x1 + mvx, y1 + mvy, x1 + w + mvx, y1 + h + mvy] });
+      ctx.restore();
+      continue;
+    }
     let half: number[];
     let textTop = top, textH = lines.length * step;   //글자 덩어리의 위·높이 (키운 글자가 있는 줄은 높아진다)
     if (own.size) {
-      let p = 0;
-      const runs = lines.map((line) => [...line].map((ch) => {
-        while (p < txt.length && txt[p].toLocaleUpperCase() !== ch.toLocaleUpperCase()) p++;
-        const o = own.get(p++);
-        return { ch, sz: size * (o?.scale ?? 1), spec: fontSpec(size * (o?.scale ?? 1), o?.font ?? family), fill: o?.color_set ?? color, line: o?.stroke_set === null ? null : o?.stroke_set ?? line0, ew: o?.edge_set ?? edge };
-      }));
+      const runs = lines.map(glyphs);
       let spec = "";
       const useFont = (f: string) => { if (f !== spec) ctx.font = spec = f; };   //폰트가 바뀔 때만 넣는다 (대부분 글자는 같다)
       const widths = runs.map((r) => r.map((g) => (useFont(g.spec), ctx.measureText(g.ch).width)));
@@ -353,7 +391,7 @@ export function renderPage(
       half = lines.map((line) => ctx.measureText(line).width / 2);
     }
     const left = Math.min(...mid.map((x, i) => x - half[i])), right = Math.max(...mid.map((x, i) => x + half[i]));
-    frames.set(c.id, { cx: ox, cy: oy, x: left, y: textTop, w: right - left, h: textH, angle: rot, size, font: family, edge });
+    frames.set(c.id, { cx: ox, cy: oy, x: left, y: textTop, w: right - left, h: textH, angle: rot, size, font: family, edge, box: [x1 + mvx, y1 + mvy, x1 + w + mvx, y1 + h + mvy] });
     ctx.restore();
   }
   return frames;

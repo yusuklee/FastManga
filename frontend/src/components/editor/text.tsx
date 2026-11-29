@@ -36,7 +36,7 @@ export const Text = memo(function Text({
   onAdvancedErase?: (ids: number[]) => void; //고급 지우기: 고른 상자를 FLUX.3 Klein 으로 다시 지운다 (느리지만 그림 위 글자를 더 깨끗이)
   onWarp?: (ids: number[], letter?: number) => void; //뒤틀기·기울기 창 (효과음만). letter: By letter 로 고른 글자 자리
   onEditChar?: (id: number, index: number, patch: Partial<CharStyle>) => void; //글자 하나의 서식 (By letter)
-  current?: Map<number, { font?: string; size?: number; edge?: number; cx: number; cy: number; w: number; h: number }>; //지금 그려진 폰트·크기·테두리 두께·자리 (Font·Size px·두께 칸, Direction 버튼)
+  current?: Map<number, { font?: string; size?: number; edge?: number; cx: number; cy: number; w: number; h: number; v?: boolean; box?: number[] }>; //지금 그려진 폰트·크기·테두리 두께·자리·세로쓰기 (Font·Size px·두께 칸, Direction 버튼)
   onCollapse?: () => void; //패널 접기 (VS Code 사이드바처럼)
 }) {
   const [openGroup, setOpenGroup] = useState(true);
@@ -45,10 +45,16 @@ export const Text = memo(function Text({
     const name = c.font ?? current?.get(c.id)?.font;
     return name ? fonts.find((f) => f.family === name) ?? { family: name } : PAGE_FONT;
   };
-  //Direction (11-29): 지금 그려진 자리의 가로·세로를 바꿔 box 에, 지금 크기를 size 에 넣는다 → 같은 가운데·같은 크기로 반대 방향 (방향은 자리 모양으로 정해진다)
+  //Direction (11-29): 쓰는 방향을 지금 그려진 것의 반대로(dir), 글자 크기는 정하지 않고(size 지움) 자리에 들어가게 맞춘다.
+  //효과음·말풍선 밖 대사는 자리(파란 테두리)를 같은 가운데에서 90도 돌린다 (가로·세로 길이를 바꿈). 말풍선 안 대사는 자리 그대로
   const flip = (c: Content) => {
     const f = current?.get(c.id);
-    if (f) onEdit(c.id, { box: [f.cx - f.h / 2, f.cy - f.w / 2, f.cx + f.h / 2, f.cy + f.w / 2], size: c.size ?? f.size });
+    if (!f) return;
+    const dir = f.v ? "h" as const : "v" as const, [mx, my] = c.move ?? [0, 0];
+    const b = c.box ? [c.box[0] + mx, c.box[1] + my, c.box[2] + mx, c.box[3] + my] : f.box;
+    if ((c.bubble && !c.sfx) || !b) return onEdit(c.id, { dir, size: undefined });
+    const cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2, w = (b[2] - b[0]) / 2, h = (b[3] - b[1]) / 2;
+    onEdit(c.id, { dir, box: [cx - h, cy - w, cx + h, cy + w], move: undefined, size: undefined });
   };
   //Size px 칸: 상자에 정한 크기, 없으면 지금 그려진 크기 (11-28)
   const shownSize = (c: Content) => c.size ?? (current?.get(c.id)?.size ? Math.round(current.get(c.id)!.size!) : "");
@@ -226,7 +232,7 @@ export const Text = memo(function Text({
                               />
                             </label>
                       {(c.move || c.box) && (
-                        <button type="button" className="mt-4 h-8 rounded-lg border px-2 text-xs hover:bg-muted" onClick={() => onEdit(c.id, { move: undefined, box: undefined })} title="Put the text back where it was drawn (undo moving and resizing its box)">Unmove</button>
+                        <button type="button" className="mt-4 h-8 rounded-lg border px-2 text-xs hover:bg-muted" onClick={() => onEdit(c.id, { move: undefined, box: undefined, rotate_set: undefined })} title="Put the text back where it was drawn (undo moving and resizing its box)">Unmove</button>
                       )}
                       {onWarp && c.sfx && (
                         <button type="button" data-warp className="mt-4 h-8 rounded-lg border px-2 text-xs hover:bg-muted" onClick={() => onWarp([c.id], li ?? undefined)} title="Warp and skew this sound effect (Photoshop Warp Text)">Warp</button>

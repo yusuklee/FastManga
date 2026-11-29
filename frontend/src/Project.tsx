@@ -49,6 +49,8 @@ export type Content = {
   move?: [number, number]; //화면에서 번역 글자를 끌어 옮긴 양(px). 그릴 때 원래 자리에서 이만큼 옮긴다
   box?: area; //사용자가 손잡이로 정한 글자 자리 (11-28). 있으면 그 자리에 맞춰 줄을 나누고 그린다 (넓히면 한 줄에 더 들어가고 말풍선·원본 자리 밖으로 나간다)
   warp?: Warp; //효과음 뒤틀기·기울기 (11-28, Warp 창)
+  rotate_set?: number; //사용자가 회전 손잡이로 돌린 자리 각도(도, 시계 방향 +, 11-29). 없으면 원본 기울기 (대사 angle, 효과음 look.tilt)
+  dir?: "h" | "v"; //Direction 으로 정한 쓰는 방향 (11-29). h = 가로쓰기, v = 세로쓰기. 없으면 기본 (대사·알파벳 효과음은 가로, 한중일 효과음은 자리 모양대로)
   chars?: Record<string, CharStyle>; //글자별 서식 (By letter, 11-28). 열쇠 = 번역문 안 글자 자리. ch 가 지금 그 자리 글자와 다르면(번역문을 고침) 안 쓴다
   stroke_width?: number | null; //원본 테두리 굵기(px). 없으면 글자 크기의 1/12 로 그린다
   thick?: number; //원본 획 굵기(px). 번역문 획을 이 굵기에 맞춘다
@@ -989,32 +991,46 @@ const setErased = (page: string, image: string) => {
     setTextDrag((cur) => (cur?.done ? null : cur));   //놓은 뒤 그 글자가 새 자리에 그려졌다 → 테두리는 이제 새 자리를 따른다
   }, [dragFrame]);
   //상자 크기 바꾸기 (11-28): 글자를 하나 고르면 그 글자 자리(c.box, 없으면 그려진 글자 테두리)에 손잡이 8개. 끌면 자리가 바뀌고 놓으면 c.box 로 적는다 (옮긴 양 move 는 자리에 합친다)
-  const [boxDrag, setBoxDrag] = useState<{ id: number; handle: string; start: area; rect: area } | null>(null);
-  const boxOf = (id: number): area | undefined => {
+  //상자 돌리기 (11-29): 자리는 돌리기 전 직사각형 + 각도(ang, 도, 시계 방향 +). 손잡이는 돌아간 모양으로 그리고, 위의 둥근 손잡이를 끌면 돌아간다 (놓으면 rotate_set)
+  //rect = 돌리기 전 자리 (가운데 (px, py) 를 축으로 ang 만큼 돌린 모양). 끄는 동안 축은 그대로, 놓을 때 새 가운데를 페이지 좌표로 옮겨 적는다
+  const [boxDrag, setBoxDrag] = useState<{ id: number; handle: string; px: number; py: number; ang: number; start: area; rect: area } | null>(null);
+  const boxOf = (id: number): { rect: area; ang: number } | undefined => {
     const c = contents.find((x) => x.id === id), f = frames.get(id);
-    return c?.box ?? (f ? [f.cx + f.x, f.cy + f.y, f.cx + f.x + f.w, f.cy + f.y + f.h] : undefined);
+    if (!f) return undefined;
+    const [mx, my] = c?.move ?? [0, 0];
+    return { rect: c?.box ? [c.box[0] + mx, c.box[1] + my, c.box[2] + mx, c.box[3] + my] : f.box ? (f.box as area) : [f.cx + f.x, f.cy + f.y, f.cx + f.x + f.w, f.cy + f.y + f.h], ang: f.angle };   //파란 테두리 = 글자를 맞춰 넣는 자리 (11-29)
   };
-  const startBoxDrag = (e: React.PointerEvent, id: number, handle: string, rect: area) => {
+  //(x, y) 를 (px, py) 축으로 a 도 돌린 자리
+  const turn = (x: number, y: number, px: number, py: number, a: number): [number, number] => {
+    const t = (a * Math.PI) / 180, c = Math.cos(t), s = Math.sin(t);
+    return [px + (x - px) * c - (y - py) * s, py + (x - px) * s + (y - py) * c];
+  };
+  const startBoxDrag = (e: React.PointerEvent, id: number, handle: string, rect: area, ang: number) => {
     if (e.button !== 0) return;
     e.stopPropagation();
     (e.currentTarget as Element).setPointerCapture(e.pointerId);
-    setBoxDrag({ id, handle, start: rect, rect });
+    setBoxDrag({ id, handle, px: (rect[0] + rect[2]) / 2, py: (rect[1] + rect[3]) / 2, ang, start: rect, rect });
   };
   const onBoxMove = (e: React.PointerEvent) => {
     const d = boxDrag;
     if (!d) return;
-    const [x, y] = toImg(e), r: area = [...d.start];
-    if (d.handle.includes("w")) r[0] = Math.max(0, Math.min(x, r[2] - 10));   //쪽 밖으로는 안 나간다
-    if (d.handle.includes("e")) r[2] = Math.min(imgSize[0], Math.max(x, r[0] + 10));
-    if (d.handle.includes("n")) r[1] = Math.max(0, Math.min(y, r[3] - 10));
-    if (d.handle.includes("s")) r[3] = Math.min(imgSize[1], Math.max(y, r[1] + 10));
+    const [ex, ey] = toImg(e);
+    if (d.handle === "rot") return setBoxDrag({ ...d, ang: (Math.atan2(ey - d.py, ex - d.px) * 180) / Math.PI + 90 });   //위쪽 손잡이: 축에서 손잡이 쪽이 위가 되게
+    const [x, y] = turn(ex, ey, d.px, d.py, -d.ang), r: area = [...d.start];   //돌리기 전 자리의 좌표로
+    if (d.handle.includes("w")) r[0] = Math.min(x, r[2] - 10);
+    if (d.handle.includes("e")) r[2] = Math.max(x, r[0] + 10);
+    if (d.handle.includes("n")) r[1] = Math.min(y, r[3] - 10);
+    if (d.handle.includes("s")) r[3] = Math.max(y, r[1] + 10);
     setBoxDrag({ ...d, rect: r });
   };
   const onBoxUp = () => {
     const d = boxDrag;
     if (!d) return;
     setBoxDrag(null);
-    if (d.rect.some((v, i) => v !== d.start[i])) editContent(d.id, { box: d.rect.map(Math.round) as area, move: undefined });
+    if (d.handle === "rot") return editContent(d.id, { rotate_set: Math.round((((d.ang % 360) + 540) % 360 - 180) * 10) / 10 });   //-180~180
+    if (!d.rect.some((v, i) => v !== d.start[i])) return;
+    const [cx, cy] = turn((d.rect[0] + d.rect[2]) / 2, (d.rect[1] + d.rect[3]) / 2, d.px, d.py, d.ang), w = (d.rect[2] - d.rect[0]) / 2, h = (d.rect[3] - d.rect[1]) / 2;   //새 가운데 (페이지 좌표)
+    editContent(d.id, { box: [cx - w, cy - h, cx + w, cy + h].map(Math.round) as area, move: undefined });
   };
   //휠로 글자 크기 (11-28): 고른 글자 위에서 휠을 굴리면 고른 것 전부의 Size px 가 10% 씩 커지거나 작아진다. Size px 가 없으면 지금 그려진 크기에서 시작
   const viewRef = useRef<HTMLDivElement>(null);
@@ -1229,23 +1245,27 @@ const setErased = (page: string, image: string) => {
                           const sel = selected.includes(id), d = textDrag?.id === id ? textDrag : null;
                           return (
                             <g key={id} transform={`translate(${f.cx + (d?.dx ?? 0)} ${f.cy + (d?.dy ?? 0)}) rotate(${f.angle})`}>
-                              <rect data-text={id} className={`pointer-events-auto cursor-move ${sel ? "stroke-blue-500" : "stroke-transparent hover:stroke-blue-300"}`} x={f.x - pad} y={f.y - pad} width={f.w + 2 * pad} height={f.h + 2 * pad} fill="transparent" strokeWidth={2} strokeDasharray={sel ? undefined : "5 4"} vectorEffect="non-scaling-stroke"
+                              <rect data-text={id} className={`pointer-events-auto cursor-move ${sel && selected.length > 1 ? "stroke-blue-500" : sel ? "stroke-transparent" : "stroke-transparent hover:stroke-blue-300"}`} x={f.x - pad} y={f.y - pad} width={f.w + 2 * pad} height={f.h + 2 * pad} fill="transparent" strokeWidth={2} strokeDasharray={sel ? undefined : "5 4"} vectorEffect="non-scaling-stroke"
                                 onPointerDown={(e) => startTextDrag(e, id)} {...drags} />
                             </g>
                           );
                         })}
-                        {selected.length === 1 && frames.has(selected[0]) && (() => {   //고른 글자 하나: 글자 자리와 손잡이 8개 (끌면 자리 크기가 바뀐다)
-                          const id = selected[0], r = boxDrag?.id === id ? boxDrag.rect : boxOf(id);
-                          if (!r || textDrag?.id === id) return null;
-                          const k = imgSize[0] / 140, mx = (r[0] + r[2]) / 2, my = (r[1] + r[3]) / 2;
+                        {selected.length === 1 && frames.has(selected[0]) && (() => {   //고른 글자 하나: 글자 자리와 손잡이 8개 (끌면 자리 크기가 바뀐다) + 위에 회전 손잡이
+                          const id = selected[0], b = boxOf(id), d = boxDrag?.id === id ? boxDrag : null;
+                          if (!b || textDrag?.id === id) return null;
+                          const r = d ? d.rect : b.rect, ang = d ? d.ang : b.ang, px = d ? d.px : (r[0] + r[2]) / 2, py = d ? d.py : (r[1] + r[3]) / 2;
+                          const k = imgSize[0] / 140, mx = (r[0] + r[2]) / 2, my = (r[1] + r[3]) / 2, ry = r[1] - 3 * k;
                           const hs: [string, number, number, string][] = [["nw", r[0], r[1], "nwse-resize"], ["n", mx, r[1], "ns-resize"], ["ne", r[2], r[1], "nesw-resize"], ["w", r[0], my, "ew-resize"], ["e", r[2], my, "ew-resize"], ["sw", r[0], r[3], "nesw-resize"], ["s", mx, r[3], "ns-resize"], ["se", r[2], r[3], "nwse-resize"]];
                           const ev = { onPointerMove: onBoxMove, onPointerUp: onBoxUp, onPointerCancel: onBoxUp };
                           return (
-                            <g data-box-handles>
+                            <g data-box-handles transform={`rotate(${ang} ${px} ${py})`}>
                               <rect data-boxfor={id} x={r[0]} y={r[1]} width={r[2] - r[0]} height={r[3] - r[1]} fill="none" className="stroke-blue-500" strokeWidth={1.5} strokeDasharray="6 4" vectorEffect="non-scaling-stroke" />
+                              <line x1={mx} y1={r[1]} x2={mx} y2={ry} className="stroke-blue-500" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
+                              <circle data-handle="rot" data-boxfor={id} cx={mx} cy={ry} r={k * 0.6} className="pointer-events-auto fill-white stroke-blue-500" style={{ cursor: "grab" }} strokeWidth={1.5} vectorEffect="non-scaling-stroke"
+                                onPointerDown={(e) => startBoxDrag(e, id, "rot", b.rect, b.ang)} {...ev} />
                               {hs.map(([h, x, y, cur]) => (
                                 <rect key={h} data-handle={h} data-boxfor={id} className="pointer-events-auto fill-white stroke-blue-500" style={{ cursor: cur }} x={x - k / 2} y={y - k / 2} width={k} height={k} strokeWidth={1.5} vectorEffect="non-scaling-stroke"
-                                  onPointerDown={(e) => startBoxDrag(e, id, h, r)} {...ev} />
+                                  onPointerDown={(e) => startBoxDrag(e, id, h, b.rect, b.ang)} {...ev} />
                               ))}
                             </g>
                           );
