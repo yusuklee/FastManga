@@ -12,10 +12,11 @@ type Lang = string; //Gemini 에 그대로 넘기는 영어 언어명
 //키들은 설정과 따로 localStorage 에 저장한다
 export type Provider = "gemini" | "chatgpt" | "claude" | "openai" | "local";
 export type OcrModel = "paddle" | "hayai";
+export type InpaintModel = "lama" | "flux";   //글자를 지우는 모델. flux = FLUX.3 Klein (처음 고를 때 받는다)
 export type Effort = "low" | "medium" | "high";
 export const EFFORTS: Effort[] = ["low", "medium", "high"];
 export type AppSettings = {
-  source: Lang; target: Lang; calls: "auto" | number; ocr: OcrModel; ui: UiLang;   //ui: 설정 창의 화면 언어
+  source: Lang; target: Lang; calls: "auto" | number; ocr: OcrModel; inpaint: InpaintModel; ui: UiLang; sfxBig: string; sfxSmall: string;   //sfxBig·sfxSmall: 효과음 Auto 의 큰 글씨·작은 글씨 폰트 (비면 언어 기본값)   //ui: 설정 창의 화면 언어
   provider: Provider; model: string; model2: string; gptModel: string; claudeModel: string; claudeEffort: Effort; openaiUrl: string; openaiModel: string; localModel: string;
   apiKey: string; gptKey: string; claudeKey: string; openaiKey: string;
 };
@@ -48,7 +49,7 @@ export const LOCAL_MODELS: { id: string; name: string; size: string }[] = [
 ];
 
 export const DEFAULT_SETTINGS: AppSettings = {
-  source: "Japanese", target: "Korean", calls: "auto", ocr: "hayai", ui: defaultUi(),
+  source: "Japanese", target: "Korean", calls: "auto", ocr: "hayai", inpaint: "lama", ui: defaultUi(), sfxBig: "", sfxSmall: "",
   provider: "gemini", model: "gemini-3.5-flash-lite", model2: "gemini-3.6-flash", gptModel: "gpt-6-luna", claudeModel: "claude-sonnet-5-5", claudeEffort: "medium", openaiUrl: "", openaiModel: "", localModel: "gemma4-12b-it",
   apiKey: "", gptKey: "", claudeKey: "", openaiKey: "",
 };
@@ -169,11 +170,14 @@ export const SettingsDialog = memo(function SettingsDialog({
   open,
   settings,
   fonts,
+  fontSample,
   font,
   onFont,
   sfxFonts,
   sfxFont,
   onSfxFont,
+  autoFonts,
+  autoDefaults,
   onChange,
   needKey,
   dirty,
@@ -183,12 +187,15 @@ export const SettingsDialog = memo(function SettingsDialog({
 }: {
   open: boolean;
   settings: AppSettings;
-  fonts: FontChoice[]; //대사 글꼴 선택지
+  fonts: FontChoice[]; //대사 글꼴 선택지 (번역 언어의 폰트 묶음)
+  fontSample?: string; //폰트 목록의 견본 글 (번역 언어에 맞춘 것)
   font: FontChoice;
   onFont: (f: FontChoice) => void;
-  sfxFonts: FontChoice[]; //효과음 글꼴 선택지 (백엔드가 가진 폰트만. 효과음은 백엔드가 그린다)
+  sfxFonts: FontChoice[]; //효과음 글꼴 선택지 (번역 언어 묶음의 폰트)
   sfxFont: FontChoice;
   onSfxFont: (f: FontChoice) => void;
+  autoFonts?: FontChoice[]; //효과음 Auto 의 큰 글씨·작은 글씨 폰트 선택지 (번역 언어의 묶음)
+  autoDefaults?: { big: string; small: string }; //그 언어의 기본값
   onChange: (s: AppSettings) => void;
   needKey?: boolean; //번역이 API 키 때문에 실패해서 열림 → Models 탭, 키 칸 옆 빛나는 표시와 경고
   dirty: boolean; //저장된 값(settings.json)과 지금 값이 다름
@@ -277,9 +284,26 @@ export const SettingsDialog = memo(function SettingsDialog({
             {tab === "language" && (
               <Section title={t("Font")} hint={t("Fonts used to draw the translated text. Dialogue and sound effects are set separately.")}>
                 <p className="mb-1 text-[11px] font-medium text-muted-foreground">{t("Dialogue")}</p>
-                <FontPicker fonts={fonts} value={font} onChange={onFont} title={t("Choose a font")} inline />
+                <FontPicker fonts={fonts} value={font} onChange={onFont} title={t("Choose a font")} sample={fontSample} inline />
                 <p className="mb-1 mt-3 text-[11px] font-medium text-muted-foreground">{t("Sound effects")}</p>
-                <FontPicker fonts={sfxFonts} value={sfxFont} onChange={onSfxFont} title={t("Choose a font")} inline />
+                <FontPicker fonts={sfxFonts} value={sfxFont} onChange={onSfxFont} title={t("Choose a font")} sample={fontSample} inline />
+                {sfxFont.family === "Auto" && autoFonts && autoDefaults && (() => {   //Auto 일 때: 큰 글씨·작은 글씨에 쓸 폰트를 고른다 (11-28). 언어 기본값을 고르면 비워 둔다
+                  const pickerFor = (key: "sfxBig" | "sfxSmall", def: string, label: string) => {
+                    const name = settings[key] || def;
+                    return (
+                      <div className="min-w-0 flex-1">
+                        <p className="mb-1 text-[11px] font-medium text-muted-foreground">{t(label)}</p>
+                        <FontPicker fonts={autoFonts} value={autoFonts.find((f) => f.family === name) ?? { family: name }} onChange={(f) => set({ [key]: f.family === def ? "" : f.family })} title={t("Choose a font")} sample={fontSample} inline />
+                      </div>
+                    );
+                  };
+                  return (
+                    <>
+                      <div className="mt-2 flex gap-2">{pickerFor("sfxBig", autoDefaults.big, "Big text")}{pickerFor("sfxSmall", autoDefaults.small, "Small text")}</div>
+                      <p className="mt-1.5 text-[11px] text-muted-foreground">{t("Auto draws large sound effects (letters 5% of the page width or more) with the big text font and the rest with the small text font.")}</p>
+                    </>
+                  );
+                })()}
               </Section>
             )}
 
@@ -289,6 +313,12 @@ export const SettingsDialog = memo(function SettingsDialog({
                   <select className={`${selectCls} w-64`} value={settings.ocr} onChange={(e) => set({ ocr: e.target.value as OcrModel })}>
                     <option value="paddle">PaddleOCR</option>
                     <option value="hayai">HAYAI OCR</option>
+                  </select>
+                </Section>
+                <Section title={t("Inpainting model")} hint={t("FLUX.3 Klein erases text over artwork more cleanly, but takes about 10 seconds per piece and needs about 9 GB of GPU memory. It downloads about 8 GB the first time.")}>
+                  <select className={`${selectCls} w-64`} value={settings.inpaint} onChange={(e) => set({ inpaint: e.target.value as InpaintModel })}>
+                    <option value="lama">LaMa</option>
+                    <option value="flux">FLUX.3 Klein</option>
                   </select>
                 </Section>
                 <Section title={t("Translation model")}>

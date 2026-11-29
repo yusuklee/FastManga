@@ -30,3 +30,9 @@ text_color.py
 /image-4.png
 /image-5.png
 /image-6.png
+
+# FLUX.3 Klein 실행 프로그램과 모델 (앱이 처음 고를 때 받는다)
+flux/
+
+# 사용자 폰트 (배포할 수 없는 폰트를 이 PC 에서만 쓰는 자리)
+fonts/user/

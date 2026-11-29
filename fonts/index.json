@@ -143,5 +143,205 @@
   "family": "Yeon Sung",
   "regular": "yeonsung/YeonSung-Regular.ttf",
   "bold": null
+ },
+ {
+  "family": "Shippori Antique",
+  "regular": "shipporiantique/ShipporiAntique-Regular.ttf",
+  "bold": null
+ },
+ {
+  "family": "Zen Antique",
+  "regular": "zenantique/ZenAntique-Regular.ttf",
+  "bold": null
+ },
+ {
+  "family": "Zen Maru Gothic",
+  "regular": "zenmarugothic/ZenMaruGothic-Medium.ttf",
+  "bold": null
+ },
+ {
+  "family": "Rampart One",
+  "regular": "rampartone/RampartOne-Regular.ttf",
+  "bold": null
+ },
+ {
+  "family": "Zen Kurenaido",
+  "regular": "zenkurenaido/ZenKurenaido-Regular.ttf",
+  "bold": null
+ },
+ {
+  "family": "Reggae One",
+  "regular": "reggaeone/ReggaeOne-Regular.ttf",
+  "bold": null
+ },
+ {
+  "family": "Potta One",
+  "regular": "pottaone/PottaOne-Regular.ttf",
+  "bold": null
+ },
+ {
+  "family": "Dela Gothic One",
+  "regular": "delagothicone/DelaGothicOne-Regular.ttf",
+  "bold": null
+ },
+ {
+  "family": "Yusei Magic",
+  "regular": "yuseimagic/YuseiMagic-Regular.ttf",
+  "bold": null
+ },
+ {
+  "family": "RocknRoll One",
+  "regular": "rocknrollone/RocknRollOne-Regular.ttf",
+  "bold": null
+ },
+ {
+  "family": "Noto Sans SC",
+  "regular": "notosanssc/NotoSansSC[wght].ttf",
+  "bold": null
+ },
+ {
+  "family": "ZCOOL KuaiLe",
+  "regular": "zcoolkuaile/ZCOOLKuaiLe-Regular.ttf",
+  "bold": null
+ },
+ {
+  "family": "Long Cang",
+  "regular": "longcang/LongCang-Regular.ttf",
+  "bold": null
+ },
+ {
+  "family": "ZCOOL QingKe HuangYou",
+  "regular": "zcoolqingkehuangyou/ZCOOLQingKeHuangYou-Regular.ttf",
+  "bold": null
+ },
+ {
+  "family": "Ma Shan Zheng",
+  "regular": "mashanzheng/MaShanZheng-Regular.ttf",
+  "bold": null
+ },
+ {
+  "family": "Zhi Mang Xing",
+  "regular": "zhimangxing/ZhiMangXing-Regular.ttf",
+  "bold": null
+ },
+ {
+  "family": "Comic Neue",
+  "regular": "comicneue/ComicNeue-Bold.ttf",
+  "bold": null
+ },
+ {
+  "family": "Comic Relief",
+  "regular": "comicrelief/ComicRelief-Bold.ttf",
+  "bold": null
+ },
+ {
+  "family": "Balsamiq Sans",
+  "regular": "balsamiqsans/BalsamiqSans-Bold.ttf",
+  "bold": null
+ },
+ {
+  "family": "Kalam",
+  "regular": "kalam/Kalam-Bold.ttf",
+  "bold": null
+ },
+ {
+  "family": "Patrick Hand",
+  "regular": "patrickhand/PatrickHand-Regular.ttf",
+  "bold": null
+ },
+ {
+  "family": "Indie Flower",
+  "regular": "indieflower/IndieFlower-Regular.ttf",
+  "bold": null
+ },
+ {
+  "family": "Shadows Into Light",
+  "regular": "shadowsintolight/ShadowsIntoLight.ttf",
+  "bold": null
+ },
+ {
+  "family": "Gloria Hallelujah",
+  "regular": "gloriahallelujah/GloriaHallelujah.ttf",
+  "bold": null
+ },
+ {
+  "family": "Caveat",
+  "regular": "caveat/Caveat[wght].ttf",
+  "bold": null
+ },
+ {
+  "family": "Bangers",
+  "regular": "bangers/Bangers-Regular.ttf",
+  "bold": null
+ },
+ {
+  "family": "Luckiest Guy",
+  "regular": "luckiestguy/LuckiestGuy-Regular.ttf",
+  "bold": null
+ },
+ {
+  "family": "Bowlby One",
+  "regular": "bowlbyone/BowlbyOne-Regular.ttf",
+  "bold": null
+ },
+ {
+  "family": "Chewy",
+  "regular": "chewy/Chewy-Regular.ttf",
+  "bold": null
+ },
+ {
+  "family": "Permanent Marker",
+  "regular": "permanentmarker/PermanentMarker-Regular.ttf",
+  "bold": null
+ },
+ {
+  "family": "Rubik Doodle Shadow",
+  "regular": "rubikdoodleshadow/RubikDoodleShadow-Regular.ttf",
+  "bold": null
+ },
+ {
+  "family": "Pangolin",
+  "regular": "pangolin/Pangolin-Regular.ttf",
+  "bold": null
+ },
+ {
+  "family": "Bad Script",
+  "regular": "badscript/BadScript-Regular.ttf",
+  "bold": null
+ },
+ {
+  "family": "Neucha",
+  "regular": "neucha/Neucha.ttf",
+  "bold": null
+ },
+ {
+  "family": "Marck Script",
+  "regular": "marckscript/MarckScript-Regular.ttf",
+  "bold": null
+ },
+ {
+  "family": "Rubik Mono One",
+  "regular": "rubikmonoone/RubikMonoOne-Regular.ttf",
+  "bold": null
+ },
+ {
+  "family": "Russo One",
+  "regular": "russoone/RussoOne-Regular.ttf",
+  "bold": null
+ },
+ {
+  "family": "Seymour One",
+  "regular": "seymourone/SeymourOne-Regular.ttf",
+  "bold": null
+ },
+ {
+  "family": "Anton",
+  "regular": "anton/Anton-Regular.ttf",
+  "bold": null
+ },
+ {
+  "family": "Fira Sans Extra Condensed",
+  "regular": "firasansextracondensed/FiraSansExtraCondensed-Black.ttf",
+  "bold": null
  }
 ]

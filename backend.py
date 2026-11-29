@@ -5,7 +5,7 @@ from PIL import Image
 import io, os, json
 from Process import setup
 from Process.translate import req_and_fill_res, local_prepare, local_status
-from fonts.fonts import list_korean_fonts, FONTS_DIR
+from fonts.fonts import list_fonts, font_sets, FONTS_DIR
 from google.genai import errors as genai_errors
 ROOT = os.path.dirname(os.path.abspath(__file__))
 
@@ -140,8 +140,21 @@ def local_llm_status():
 
 
 @app.post("/inpaint_lama")
-async def inpaint_lama_route(file: UploadFile, contents: str = Form(...)):
-    return png_response(models()[1].inpaint_lama(Image.open(io.BytesIO(await file.read())), json.loads(contents)))
+async def inpaint_lama_route(file: UploadFile, contents: str = Form(...), model: str = Form("lama"), tile: int = Form(0)):   # model: lama 또는 flux (설정의 Inpainting model). tile: 조각의 최대 한 변 (0 = 모델 기본값. 고급 지우기는 상자를 안 쪼개려고 크게 준다)
+    return png_response(models()[1].inpaint_lama(Image.open(io.BytesIO(await file.read())), json.loads(contents), tile=tile or None, model=model))
+
+
+#FLUX.3 Klein (Process/flux.py): 처음 고를 때 실행 프로그램과 모델을 받는다
+@app.post("/flux/prepare")
+def flux_prepare():
+    from Process import flux
+    return flux.prepare()
+
+
+@app.get("/flux/status")
+def flux_status():
+    from Process import flux
+    return flux.status
 
 
 #원상복구: 상자들이 지운 자리만 원본(file) 픽셀로 되돌린 erased 를 준다
@@ -150,14 +163,12 @@ async def restore_route(file: UploadFile, erased: UploadFile, contents: str = Fo
     return png_response(models()[1].restore(Image.open(io.BytesIO(await file.read())), Image.open(io.BytesIO(await erased.read())), json.loads(contents)))
 
 
-@app.post("/sfx_render")
-async def sfx_render_route(file: UploadFile, erased: UploadFile, contents: str = Form(...)):
+#효과음 상자마다 원본에서 잰 값 (글자색·회전·늘이기·글자 크기·중복 여부). 화면이 이 값으로 효과음을 그린다 (11-28)
+@app.post("/sfx_measure")
+def sfx_measure_route(file: UploadFile, erased: UploadFile, contents: str = Form(...)):
     models()
-    from Process.sfx_style import render_page
-    placed = {}   # 상자 id → 글자가 그려진 자리. 응답 머리(X-Text-Boxes)에 실어 보낸다 (화면에서 글자를 눌러 고르고 옮기는 데 씀, 11-27)
-    r = png_response(render_page(Image.open(io.BytesIO(await file.read())), Image.open(io.BytesIO(await erased.read())), json.loads(contents), placed))
-    r.headers["X-Text-Boxes"] = json.dumps(placed)
-    return r
+    from Process.sfx_style import measure_page
+    return measure_page(Image.open(file.file), Image.open(erased.file), json.loads(contents))
 
 
 #데스크톱 앱 내보내기: 프런트가 캔버스로 그린 PNG 를 폴더 경로와 함께 보내면 그 폴더에 쓴다.
@@ -203,7 +214,13 @@ if os.path.isdir(FONTS_DIR):
 
 @app.get("/fonts")
 def fonts():
-    return list_korean_fonts() if os.path.isdir(FONTS_DIR) else []
+    return list_fonts() if os.path.isdir(FONTS_DIR) else []
+
+
+#번역 언어별 폰트 묶음 (fonts/sets.json): 설정 창이 번역 언어에 맞는 폰트만 보여 주고, 효과음 Auto 가 그 언어의 폰트를 고른다
+@app.get("/fontsets")
+def fontsets():
+    return font_sets()
 
 
 #프로젝트 저장 (코하루식 디스크 저장): /projects/... — projects.py

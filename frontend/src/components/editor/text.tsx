@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef, useState } from "react";
-import type { Content, FontChoice } from "../../Project";
+import { charOf, type CharStyle, type Content, type FontChoice } from "../../Project";
 import { FontPicker } from "./fontpicker";
+import { OutlinePicker } from "./outlinepicker";
 
 const PAGE_FONT: FontChoice = { family: "Page font" }; //상자 폰트 안 정함 = 설정의 폰트
 
@@ -8,6 +9,7 @@ const PAGE_FONT: FontChoice = { family: "Page font" }; //상자 폰트 안 정�
 export const Text = memo(function Text({
   contents,
   fonts,
+  fontSample,
   selected,
   onSelect,
   onSelectAll,
@@ -15,10 +17,15 @@ export const Text = memo(function Text({
   onEdit,
   onRemove,
   onRestore,
+  onAdvancedErase,
+  onWarp,
+  onEditChar,
+  current,
   onCollapse,
 }: {
   contents: Content[];
-  fonts: FontChoice[]; //상자별 폰트 선택지
+  fonts: FontChoice[]; //상자별 폰트 선택지 (번역 언어의 폰트 묶음)
+  fontSample?: string; //폰트 목록의 견본 글
   selected: number[]; //고른 상자들. 하나면 그 항목이 펼쳐지고, 여럿이면 표시만 된다
   onSelect: (id: number, add: boolean) => void; //add = Ctrl+클릭 (고른 것에 넣거나 빼기)
   onSelectAll: (ids: number[]) => void; //한 번에 고르기 (All / Text / Sound Effect 버튼)
@@ -26,9 +33,31 @@ export const Text = memo(function Text({
   onEdit: (id: number, patch: Partial<Content>) => void; //번역문·폰트·크기 직접 고치기 → 그림·내보내기에 반영
   onRemove?: (id: number) => void; //상자 지우기 (오탐)
   onRestore?: (id: number) => void; //원상복구: 그 자리를 원문으로 되돌리고 상자를 뺀다
+  onAdvancedErase?: (ids: number[]) => void; //고급 지우기: 고른 상자를 FLUX.3 Klein 으로 다시 지운다 (느리지만 그림 위 글자를 더 깨끗이)
+  onWarp?: (ids: number[], letter?: number) => void; //뒤틀기·기울기 창 (효과음만). letter: By letter 로 고른 글자 자리
+  onEditChar?: (id: number, index: number, patch: Partial<CharStyle>) => void; //글자 하나의 서식 (By letter)
+  current?: Map<number, { font?: string; size?: number; edge?: number; cx: number; cy: number; w: number; h: number }>; //지금 그려진 폰트·크기·테두리 두께·자리 (Font·Size px·두께 칸, Direction 버튼)
   onCollapse?: () => void; //패널 접기 (VS Code 사이드바처럼)
 }) {
   const [openGroup, setOpenGroup] = useState(true);
+  //Font 칸: 상자에 정한 폰트, 없으면 지금 그려진 폰트 (11-28). 목록의 Page font 를 고르면 설정의 폰트로 돌아간다
+  const shownFont = (c: Content): FontChoice => {
+    const name = c.font ?? current?.get(c.id)?.font;
+    return name ? fonts.find((f) => f.family === name) ?? { family: name } : PAGE_FONT;
+  };
+  //Direction (11-29): 지금 그려진 자리의 가로·세로를 바꿔 box 에, 지금 크기를 size 에 넣는다 → 같은 가운데·같은 크기로 반대 방향 (방향은 자리 모양으로 정해진다)
+  const flip = (c: Content) => {
+    const f = current?.get(c.id);
+    if (f) onEdit(c.id, { box: [f.cx - f.h / 2, f.cy - f.w / 2, f.cx + f.h / 2, f.cy + f.w / 2], size: c.size ?? f.size });
+  };
+  //Size px 칸: 상자에 정한 크기, 없으면 지금 그려진 크기 (11-28)
+  const shownSize = (c: Content) => c.size ?? (current?.get(c.id)?.size ? Math.round(current.get(c.id)!.size!) : "");
+  //테두리 두께 칸 (11-29): 상자에 정한 두께, 없으면 지금 그려진 두께. 0 = 테두리 없음
+  const shownEdge = (c: Content) => c.edge_set ?? current?.get(c.id)?.edge ?? "";
+  //By letter (11-28): 고른 글자(상자 id, 번역문 안 자리). 있으면 서식 칸이 그 글자에만. 고르는 목록이 열린 상자
+  const [letter, setLetter] = useState<{ id: number; i: number } | null>(null);
+  const [letterMenu, setLetterMenu] = useState<number | null>(null);
+  useEffect(() => { setLetter(null); setLetterMenu(null); }, [selected]);
   //화면에서 글자를 눌러 골랐을 때 그 항목이 목록에 보이게 한다
   const listRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -74,23 +103,28 @@ export const Text = memo(function Text({
               <p className="text-[10px] font-medium text-muted-foreground">Text color</p>
               <input type="color" value={first.color_set ?? (first.color && first.color.length === 7 ? first.color : "#000000")} onChange={(e) => onEditMany(selected, { color_set: e.target.value })} className="h-8 w-12 cursor-pointer rounded-lg border bg-background p-0.5" title="Text color of every selected text" />
             </label>
-            <label>
+            <div>
               <p className="text-[10px] font-medium text-muted-foreground">Outline</p>
-              <input type="color" value={first.stroke_set ?? (first.stroke && first.stroke.length === 7 ? first.stroke : "#ffffff")} onChange={(e) => onEditMany(selected, { stroke_set: e.target.value })} className={`h-8 w-12 cursor-pointer rounded-lg border bg-background p-0.5 ${first.stroke_set === null ? "opacity-30" : ""}`} title="Outline color of every selected text" />
-            </label>
-            <button type="button" aria-pressed={first.stroke_set === null} className={`h-8 rounded-lg border px-2 text-xs ${first.stroke_set === null ? "border-primary bg-primary text-primary-foreground" : "bg-background hover:bg-muted"}`} onClick={() => onEditMany(selected, { stroke_set: first.stroke_set === null ? undefined : null })} title="Turn the outline off / back on">No outline</button>
-            <button type="button" className="h-8 rounded-lg border bg-background px-2 text-xs hover:bg-muted" onClick={() => onEditMany(selected, { color_set: undefined, stroke_set: undefined })} title="Use the colors measured from the original">Auto</button>
-          </div>
-          <div className="mt-2 flex items-end gap-2">
+              <OutlinePicker color={first.stroke_set ?? (first.stroke && first.stroke.length === 7 ? first.stroke : "#ffffff")} edge={shownEdge(first)} onColor={(v) => onEditMany(selected, { stroke_set: v })} onEdge={(v) => onEditMany(selected, { edge_set: v })} title="Outline color and thickness of every selected text" />
+            </div>
             <div className="min-w-0 flex-1">
               <p className="text-[10px] font-medium text-muted-foreground">Font</p>
-              <FontPicker inline fonts={[PAGE_FONT, ...fonts]} value={fonts.find((f) => f.family === first.font) ?? PAGE_FONT} onChange={(f) => onEditMany(selected, { font: f === PAGE_FONT ? undefined : f.family })} />
+              <FontPicker inline sample={fontSample} fonts={[PAGE_FONT, ...fonts]} value={shownFont(first)} onChange={(f) => onEditMany(selected, { font: f === PAGE_FONT ? undefined : f.family })} />
             </div>
+          </div>
+          <div className="mt-2 flex items-end gap-2">
             <label className="w-20">
               <p className="text-[10px] font-medium text-muted-foreground">Size px</p>
-              <input type="number" min={4} max={999} placeholder="auto" value={first.size ?? ""} onChange={(e) => onEditMany(selected, { size: e.target.value ? Math.max(4, Number(e.target.value)) : undefined })} className="h-8 w-full rounded-lg border bg-background px-2 text-sm outline-none focus:border-primary" />
+              <input type="number" min={4} max={999} placeholder="auto" value={shownSize(first)} onChange={(e) => onEditMany(selected, { size: e.target.value ? Math.max(4, Number(e.target.value)) : undefined })} className="h-8 w-full rounded-lg border bg-background px-2 text-sm outline-none focus:border-primary" />
             </label>
           </div>
+          {onAdvancedErase && (
+            <button type="button" data-advanced-erase className="mt-2 h-8 rounded-lg border bg-background px-2 text-xs hover:bg-muted" onClick={() => onAdvancedErase(selected)} title="Erase every selected text again with FLUX.3 Klein (slow, cleaner over artwork)">Advanced erase</button>
+          )}
+          {onWarp && contents.some((c) => c.sfx && selected.includes(c.id)) && (
+            <button type="button" data-warp className="ml-2 mt-2 h-8 rounded-lg border bg-background px-2 text-xs hover:bg-muted" onClick={() => onWarp(selected)} title="Warp and skew every selected sound effect (Photoshop Warp Text)">Warp</button>
+          )}
+          <button type="button" data-dir className="ml-2 mt-2 h-8 rounded-lg border bg-background px-2 text-xs hover:bg-muted" onClick={() => contents.filter((c) => selected.includes(c.id)).forEach(flip)} title="Switch every selected text between horizontal and vertical (box width and height swap, size kept)">Direction</button>
         </div>
       )}
       </div>
@@ -137,41 +171,80 @@ export const Text = memo(function Text({
                       onChange={(e) => onEdit(c.id, { translated: e.target.value })}
                       className="mt-0.5 w-full resize-y rounded-md border bg-background px-2 py-1 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
                     />
-                    <div className="mt-2 flex items-end gap-2" onClick={(e) => e.stopPropagation()}>
-                      <label>
-                        <p className="text-[10px] font-medium text-muted-foreground">Text color</p>
-                        <input type="color" value={c.color_set ?? (c.color && c.color.length === 7 ? c.color : "#000000")} onChange={(e) => onEdit(c.id, { color_set: e.target.value })} className="h-8 w-12 cursor-pointer rounded-lg border bg-background p-0.5" title="Text color" />
-                      </label>
-                      <label>
-                        <p className="text-[10px] font-medium text-muted-foreground">Outline</p>
-                        <input type="color" value={c.stroke_set ?? (c.stroke && c.stroke.length === 7 ? c.stroke : "#ffffff")} onChange={(e) => onEdit(c.id, { stroke_set: e.target.value })} className={`h-8 w-12 cursor-pointer rounded-lg border bg-background p-0.5 ${c.stroke_set === null ? "opacity-30" : ""}`} title="Outline color" />
-                      </label>
-                      <button type="button" aria-pressed={c.stroke_set === null} className={`h-8 rounded-lg border px-2 text-xs ${c.stroke_set === null ? "border-primary bg-primary text-primary-foreground" : "hover:bg-muted"}`} onClick={() => onEdit(c.id, { stroke_set: c.stroke_set === null ? undefined : null })} title="Turn the outline off / back on">No outline</button>
-                      <button type="button" className="h-8 rounded-lg border px-2 text-xs hover:bg-muted" onClick={() => onEdit(c.id, { color_set: undefined, stroke_set: undefined })} title="Use the colors measured from the original">Auto</button>
-                    </div>
-                    <div className="mt-2 flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
-                      <div className="min-w-0 flex-1">
-                        <p className="text-[10px] font-medium text-muted-foreground">Font</p>
-                        <FontPicker inline fonts={[PAGE_FONT, ...fonts]} value={fonts.find((f) => f.family === c.font) ?? PAGE_FONT} onChange={(f) => onEdit(c.id, { font: f === PAGE_FONT ? undefined : f.family })} />
-                      </div>
-                      <label className="w-20">
-                        <p className="text-[10px] font-medium text-muted-foreground">Size px</p>
-                        <input
-                          type="number" min={4} max={999} placeholder="auto" value={c.size ?? ""}
-                          onChange={(e) => onEdit(c.id, { size: e.target.value ? Math.max(4, Number(e.target.value)) : undefined })}
-                          className="h-8 w-full rounded-lg border bg-background px-2 text-sm outline-none focus:border-primary"
-                        />
-                      </label>
-                      {c.move && (
-                        <button type="button" className="mt-4 h-8 rounded-lg border px-2 text-xs hover:bg-muted" onClick={() => onEdit(c.id, { move: undefined })} title="Put the text back where it was drawn">Unmove</button>
+                    {(() => {
+                      //By letter: li = 고른 글자 자리(이 상자일 때만), ov = 그 글자의 지금 서식. 아래 칸들은 li 가 있으면 그 글자에, 없으면 글자 전체에
+                      const text = c.translated ?? "";
+                      const li = letter?.id === c.id && text[letter.i] ? letter.i : null;
+                      const ov = li != null ? charOf(c, li) : undefined;
+                      const whole = shownSize(c);
+                      const baseColor = c.color_set ?? (c.color && c.color.length === 7 ? c.color : "#000000");
+                      const baseStroke = c.stroke_set ?? (c.stroke && c.stroke.length === 7 ? c.stroke : "#ffffff");
+                      const edit = (patch: { color_set?: string; stroke_set?: string | null; edge_set?: number; font?: string }) => (li != null && onEditChar ? onEditChar(c.id, li, patch) : onEdit(c.id, patch));
+                      return (
+                        <>
+                          <div className="mt-2 flex items-end gap-2" onClick={(e) => e.stopPropagation()}>
+                            {onEditChar && text.trim().length > 1 && (
+                              <div className="relative">
+                                <button type="button" data-byletter className={`h-8 min-w-[64px] rounded-lg border px-2 text-xs ${li != null ? "border-primary bg-primary text-sm font-semibold text-primary-foreground" : "hover:bg-muted"}`}
+                                  onClick={() => (li != null ? setLetter(null) : setLetterMenu(letterMenu === c.id ? null : c.id))}
+                                  title={li != null ? "Back to the whole text" : "Style one letter only"}>{li != null ? text[li] : "By letter"}</button>
+                                {letterMenu === c.id && li == null && (
+                                  <div className="absolute left-0 top-9 z-20 flex max-w-[220px] flex-wrap gap-1 rounded-lg border bg-popover p-1.5 shadow-lg">
+                                    {[...text].map((ch, i) => (ch.trim() ? (
+                                      <button key={i} type="button" data-letter-chip={i} className="relative h-8 min-w-8 rounded-md border px-1.5 text-sm hover:bg-muted" onClick={() => { setLetter({ id: c.id, i }); setLetterMenu(null); }}>
+                                        {ch}{charOf(c, i) && <span className="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-primary" />}
+                                      </button>
+                                    ) : null))}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                            <label>
+                              <p className="text-[10px] font-medium text-muted-foreground">Text color</p>
+                              <input type="color" value={ov?.color_set ?? baseColor} onChange={(e) => edit({ color_set: e.target.value })} className="h-8 w-12 cursor-pointer rounded-lg border bg-background p-0.5" title="Text color" />
+                            </label>
+                            <div>
+                              <p className="text-[10px] font-medium text-muted-foreground">Outline</p>
+                              <OutlinePicker color={typeof ov?.stroke_set === "string" ? ov.stroke_set : baseStroke} edge={ov?.edge_set ?? shownEdge(c)} onColor={(v) => edit({ stroke_set: v })} onEdge={(v) => edit({ edge_set: v })} title="Outline color and thickness" />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <p className="text-[10px] font-medium text-muted-foreground">Font</p>
+                              <FontPicker inline sample={fontSample} fonts={[PAGE_FONT, ...fonts]} value={ov?.font ? fonts.find((f) => f.family === ov.font) ?? { family: ov.font } : shownFont(c)} onChange={(f) => edit({ font: f === PAGE_FONT ? undefined : f.family })} />
+                            </div>
+                          </div>
+                          <div className="mt-2 flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+                            <label className="w-20">
+                              <p className="text-[10px] font-medium text-muted-foreground">Size px</p>
+                              <input
+                                type="number" min={4} max={999} placeholder="auto" value={li != null ? (typeof whole === "number" ? Math.round(whole * (ov?.scale ?? 1)) : "") : whole}
+                                onChange={(e) => {
+                                  const v = e.target.value ? Math.max(4, Number(e.target.value)) : undefined;
+                                  if (li != null && onEditChar) onEditChar(c.id, li, { scale: v && typeof whole === "number" && whole > 0 ? v / whole : undefined });   // 글자 하나: 나머지 글자 대비 배율로 저장
+                                  else onEdit(c.id, { size: v });
+                                }}
+                                className="h-8 w-full rounded-lg border bg-background px-2 text-sm outline-none focus:border-primary"
+                              />
+                            </label>
+                      {(c.move || c.box) && (
+                        <button type="button" className="mt-4 h-8 rounded-lg border px-2 text-xs hover:bg-muted" onClick={() => onEdit(c.id, { move: undefined, box: undefined })} title="Put the text back where it was drawn (undo moving and resizing its box)">Unmove</button>
+                      )}
+                      {onWarp && c.sfx && (
+                        <button type="button" data-warp className="mt-4 h-8 rounded-lg border px-2 text-xs hover:bg-muted" onClick={() => onWarp([c.id], li ?? undefined)} title="Warp and skew this sound effect (Photoshop Warp Text)">Warp</button>
+                      )}
+                      <button type="button" data-dir className="mt-4 h-8 rounded-lg border px-2 text-xs hover:bg-muted" onClick={() => flip(c)} title="Switch this text between horizontal and vertical (box width and height swap, size kept)">Direction</button>
+                      {onAdvancedErase && (
+                        <button type="button" data-advanced-erase className="mt-4 h-8 rounded-lg border px-2 text-xs hover:bg-muted" onClick={() => onAdvancedErase([c.id])} title="Erase this text again with FLUX.3 Klein (slow, cleaner over artwork)">Advanced erase</button>
                       )}
                       {onRestore && (
-                        <button type="button" className="mt-4 h-8 rounded-lg border px-2 text-xs hover:bg-muted" onClick={() => onRestore(c.id)} title="Put the original text back here">Restore</button>
+                        <button type="button" className="mt-4 h-8 rounded-lg border px-2 text-xs hover:bg-muted" onClick={() => onRestore(c.id)} title="Put the original text back here">Reset</button>
                       )}
                       {onRemove && (
                         <button type="button" className="mt-4 h-8 rounded-lg border px-2 text-xs text-destructive hover:bg-muted" onClick={() => onRemove(c.id)} title="Remove this box">Delete</button>
                       )}
                     </div>
+                        </>
+                      );
+                    })()}
                   </div>
                 )}
               </div>

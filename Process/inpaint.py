@@ -96,7 +96,12 @@ def room():
     return torch.cuda.get_device_properties(0).total_memory - torch.cuda.memory_reserved() - SPARE
 
 
-def inpaint_lama(image, contents, tile=TILE):
+#model: "lama" 또는 "flux" (FLUX.3 Klein, Process/flux.py). 흐름은 같고 조각을 지우는 모델만 다르다 (11-27)
+def inpaint_lama(image, contents, tile=None, model="lama"):
+    use_flux = model == "flux"
+    if use_flux:
+        from Process import flux
+    tile = tile or (flux.TILE if use_flux else TILE)
     arr = np.array(image.convert("RGB"))
     h, w = arr.shape[:2]
     page_mask = np.zeros((h, w), bool)
@@ -128,7 +133,9 @@ def inpaint_lama(image, contents, tile=TILE):
                 groups.setdefault(key, []).append((x1, y1, x2, y2, cx1, cy1, cx2, cy2))
     import torch
     limit = BATCH_LIMIT
-    if torch.cuda.is_available():
+    if use_flux and torch.cuda.is_available():
+        torch.cuda.empty_cache()   # FLUX 는 다른 프로그램(sd-cli)이라, PyTorch 가 잡아 둔 빈 메모리를 돌려준다
+    elif torch.cuda.is_available():
         if groups:
             get_lama()   # 아래에서 잴 때 LaMa 모델도 올라가 있게
         torch.cuda.empty_cache()   # 앞 단계·앞 페이지가 쓰고 남긴 빈 메모리를 돌려주고 시작한다
@@ -153,7 +160,8 @@ def inpaint_lama(image, contents, tile=TILE):
             ch, cw = crop.shape[:2]
             crops.append(np.pad(crop, ((0, BH - ch), (0, BW - cw), (0, 0)), mode="reflect"))
             masks.append(np.pad(mk, ((0, BH - ch), (0, BW - cw)), mode="reflect"))
-        for (x1, y1, x2, y2, cx1, cy1, cx2, cy2), out in zip(chunk, call_lama(crops, masks)):
+        outs = [flux.erase(c, k) if k.any() else c for c, k in zip(crops, masks)] if use_flux else call_lama(crops, masks)   # FLUX 는 조각 하나씩. 지울 것이 없는 조각은 건너뛴다
+        for (x1, y1, x2, y2, cx1, cy1, cx2, cy2), out in zip(chunk, outs):
             m = page_mask[y1:y2, x1:x2]
             arr[y1:y2, x1:x2][m] = out[y1 - cy1:y2 - cy1, x1 - cx1:x2 - cx1][m]
     return Image.fromarray(arr)

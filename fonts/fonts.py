@@ -16,13 +16,67 @@ def _pick_fonts_dir():
 
 FONTS_DIR = _pick_fonts_dir()
 INDEX = os.path.join(FONTS_DIR, "index.json")
-HANGUL = 0xAC00   # '가'
+SETS = os.path.join(FONTS_DIR, "sets.json")
+_sets = None
 
 
-def family_name(font):
-    names = font["name"].names
-    for want in (16, 1):
-        for rec in names:
+#언어별 폰트 묶음 (sets.json): languages = 번역 언어 이름 → 묶음, sets = 묶음마다 {dialogue 대사 기본, big·small 효과음 Auto 의 큰 글씨·작은 글씨, sample 견본 글, fonts 설정에서 고를 수 있는 폰트}
+#사용자 폰트 (fonts/user 폴더)가 있으면 모든 묶음의 목록 끝에 붙인다. 묶음의 prefer = {역할: 폰트} 에 적힌 폰트가 그 안에 있으면 그 역할(dialogue·big·small)의 기본 폰트로 삼는다
+#(영어 묶음: 대사와 작은 효과음은 CC Wild Words. 유료 폰트라 앱에 못 넣어서, 사용자가 fonts/user 에 넣어 둔 PC 에서만 그렇게 되고 없으면 Kalam·Anton)
+def font_sets():
+    global _sets
+    if _sets is None:
+        _sets = json.load(open(SETS, encoding="utf-8")) if os.path.exists(SETS) else {"languages": {}, "sets": {}}
+    users = [u["family"] for u in user_fonts()]
+    if not users:
+        return _sets
+    sets = {}
+    for k, s in _sets["sets"].items():
+        sets[k] = {**s, "fonts": s["fonts"] + [u for u in users if u not in s["fonts"]], **{role: name for role, name in (s.get("prefer") or {}).items() if name in users}}
+    return {"languages": _sets["languages"], "sets": sets}
+
+
+USER_DIR = os.path.join(FONTS_DIR, "user")   # 사용자가 직접 넣는 폰트. 앱과 함께 배포하지 않는다 (git 과 설치 파일에서 빠짐)
+
+
+#fonts/user 폴더의 ttf·otf → [{family, regular, bold}]. 같은 패밀리의 파일은 하나로 묶는다 (Regular·Roman 이 기본, Bold 가 굵은 것)
+#폴더가 바뀌었을 때만 다시 읽는다 (효과음을 그릴 때마다 상자마다 불린다)
+_user = (None, [])
+def user_fonts():
+    global _user
+    if not os.path.isdir(USER_DIR):
+        return []
+    t = os.stat(USER_DIR).st_mtime
+    if _user[0] != t:
+        _user = (t, _read_user_fonts())
+    return _user[1]
+
+
+def _read_user_fonts():
+    families = {}
+    for f in sorted(os.listdir(USER_DIR)):
+        if not f.lower().endswith((".ttf", ".otf")):
+            continue
+        try:
+            font = TTFont(os.path.join(USER_DIR, f), lazy=True)
+            family, sub = family_name(font), name_of(font, (17, 2))
+            font.close()
+        except Exception:
+            continue
+        families.setdefault(family or os.path.splitext(f)[0], []).append(((sub or "").lower(), f))
+    out = []
+    for family, files in families.items():
+        pick = lambda *subs: next((f for sub, f in files if sub in subs), None)
+        regular, bold = pick("regular", "roman", "book", "normal", "") or files[0][1], pick("bold")
+        out.append({"family": family, "regular": f"user/{regular}", "bold": f"user/{bold}" if bold else None})
+    return out
+
+
+#번역 언어의 묶음. 묶음이 없는 언어는 한국어 묶음
+#폰트 name 표에서 ids 순서대로 처음 읽히는 이름 (16·1 = 패밀리, 17·2 = 서브패밀리)
+def name_of(font, ids):
+    for want in ids:
+        for rec in font["name"].names:
             if rec.nameID == want:
                 try:
                     return rec.toUnicode()
@@ -31,24 +85,26 @@ def family_name(font):
     return None
 
 
-#[{family, regular, bold}] — regular/bold 는 FONTS_DIR 기준 상대 경로
-def list_korean_fonts():
+def family_name(font):
+    return name_of(font, (16, 1))
+
+
+#[{family, regular, bold}] — regular/bold 는 FONTS_DIR 기준 상대 경로. 모든 언어의 폰트가 다 들어 있다 (언어별로 고르는 것은 sets.json)
+def list_fonts():
     if os.path.exists(INDEX):
-        return json.load(open(INDEX, encoding="utf-8"))
+        fonts = json.load(open(INDEX, encoding="utf-8"))
+        return fonts + [u for u in user_fonts() if u["family"] not in {f["family"] for f in fonts}]   # 앱에 든 폰트 + 사용자 폰트
     out = []
-    for d in sorted(os.listdir(FONTS_DIR)):
+    for d in sorted(x for x in os.listdir(FONTS_DIR) if x != "user"):
         folder = os.path.join(FONTS_DIR, d)
         files = sorted(f for f in os.listdir(folder) if f.lower().endswith((".ttf", ".otf"))) if os.path.isdir(folder) else []
         if not files:
             continue
         try:
             font = TTFont(os.path.join(folder, files[0]), lazy=True)
-            has_hangul = HANGUL in font.getBestCmap()
             name = family_name(font) or d
             font.close()
         except Exception:
-            continue
-        if not has_hangul:
             continue
         pick = lambda key: next((f for f in files if key in f.lower()), None)
         regular = pick("regular") or pick("[wght]") or files[0]

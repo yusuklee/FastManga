@@ -3,6 +3,11 @@ The fonts in this folder are Google Fonts distributed under the SIL Open Font Li
 family page on https://fonts.google.com for details. The fonts may be bundled with this
 application and used freely; they may not be sold by themselves.
 
+The Japanese, Chinese, Latin and Cyrillic fonts (added for other translation languages) each
+carry their own LICENSE.txt in their folder, copied from https://github.com/google/fonts .
+Three of them are under the Apache License 2.0 instead of the OFL: chewy, luckiestguy,
+permanentmarker.
+
 Two folders are not Google Fonts:
 - nanumgoding: Nanum Handwriting "Godig Anigo Goding" by NAVER (CLOVA), from https://clova.ai/handwriting .
   Free for personal and commercial use; the font itself may not be sold.

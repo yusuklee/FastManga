@@ -9,10 +9,12 @@ import { PageList } from "./components/editor/pagelist";
 import { RepeatButton } from "./components/editor/repeatbutton";
 import { Toasts, describeError, type Toast } from "./components/editor/toast";
 import { ensureFont, loadImage, loadMasks, renderPage, renderToPng, parallel, type Frame } from "./components/editor/render";
+import { drawSfx, type Look } from "./components/editor/sfx";
 import { pickFolder, saveToFolder, pageFileName, downloadZip, type ExportFile, isDesktopApp, pickFolderDesktop, saveToFolderDesktop } from "./components/editor/export";
 
 import { API } from "./api";
 import type { ProjectDetail } from "./App";
+import { WarpDialog, NO_WARP, cleanWarp, type Warp } from "./components/editor/warpdialog";
 
 type area = [number, number, number, number];
 
@@ -42,28 +44,38 @@ export type Content = {
   color?: string; //글자색
   stroke?: string | null; //테두리색 (원본 글자에 테두리가 있을 때)
   color_set?: string; //사용자가 글자 목록에서 고른 글자색. 있으면 잰 색 대신 쓴다
-  stroke_set?: string | null; //사용자가 고른 테두리색. null = 테두리 없음, 없으면 잰 값
+  stroke_set?: string | null; //사용자가 고른 테두리색. null = 테두리 없음(예전 저장분), 없으면 잰 값
+  edge_set?: number; //사용자가 정한 테두리 두께(px, 11-29). 0 = 테두리 없음, 없으면 글자 크기의 5.5%
   move?: [number, number]; //화면에서 번역 글자를 끌어 옮긴 양(px). 그릴 때 원래 자리에서 이만큼 옮긴다
+  box?: area; //사용자가 손잡이로 정한 글자 자리 (11-28). 있으면 그 자리에 맞춰 줄을 나누고 그린다 (넓히면 한 줄에 더 들어가고 말풍선·원본 자리 밖으로 나간다)
+  warp?: Warp; //효과음 뒤틀기·기울기 (11-28, Warp 창)
+  chars?: Record<string, CharStyle>; //글자별 서식 (By letter, 11-28). 열쇠 = 번역문 안 글자 자리. ch 가 지금 그 자리 글자와 다르면(번역문을 고침) 안 쓴다
   stroke_width?: number | null; //원본 테두리 굵기(px). 없으면 글자 크기의 1/12 로 그린다
   thick?: number; //원본 획 굵기(px). 번역문 획을 이 굵기에 맞춘다
+  look?: Look; //효과음: 원본에서 잰 글자색·회전·늘이기·글자 크기 (백엔드 /sfx_measure). 화면이 이 값으로 그린다 (11-28)
 };
 
 //폰트 선택지. regular/bold 는 백엔드 /fontfiles/ 아래 상대 경로 (없으면 시스템 폰트)
 export type FontChoice = { family: string; regular?: string | null; bold?: string | null };
 const DEFAULT_FONT: FontChoice = { family: "Malgun Gothic" };
-const AUTO_SFX_FONT: FontChoice = { family: "Auto" };   //효과음 폰트 Auto: 백엔드가 글자 크기로 고른다 (Process/sfx_style.auto_font. 큰 글씨 Mid Acacia C Bold, 작은 글씨 Nanum Goding)
+const AUTO_SFX_FONT: FontChoice = { family: "Auto" };   //효과음 폰트 Auto: 화면이 글자 크기로 고른다 (withSfxFont. 번역 언어 묶음의 big·small. 한국어는 큰 글씨 Mid Acacia C Bold, 작은 글씨 Nanum Goding)
+//번역 언어별 폰트 묶음 (백엔드 /fontsets = fonts/sets.json): languages = 언어 이름 → 묶음, 묶음 = 대사 기본 폰트·효과음 Auto 의 큰 글씨/작은 글씨·견본 글·고를 수 있는 폰트
+type FontSets = { languages: Record<string, string>; sets: Record<string, { dialogue: string; big: string; small: string; sample: string; fonts: string[]; upper?: boolean; alphabet?: boolean; skew?: Record<string, number> }> };
 const DEFAULT_SFX_FONT = AUTO_SFX_FONT.family;
 //저장돼 있던 설정을 지금 버전에 맞춘다: 없는 값은 기본값, 지금 목록에 없는 값(예전 버전)도 기본값으로
 const normalizeSettings = (saved: Partial<AppSettings>): AppSettings => {
   const provider = saved.provider && saved.provider in PROVIDERS ? saved.provider : "gemini";
   const localModel = LOCAL_MODELS.some((m) => m.id === saved.localModel) ? saved.localModel! : DEFAULT_SETTINGS.localModel;
   const ocr = saved.ocr === "paddle" ? "paddle" : "hayai";
+  const inpaint = saved.inpaint === "flux" ? "flux" : "lama";
   const claudeModel = PROVIDERS.claude.models.includes(saved.claudeModel ?? "") ? saved.claudeModel! : DEFAULT_SETTINGS.claudeModel;
-  return { ...DEFAULT_SETTINGS, ...saved, provider, localModel, ocr, claudeModel };
+  return { ...DEFAULT_SETTINGS, ...saved, provider, localModel, ocr, inpaint, claudeModel };
 };
 
 type PageContents = { [page: string]: Content[] };
-
+//글자 하나의 서식 (By letter): 글자색·테두리(null = 없음)·폰트·크기 배율(나머지 글자 대비)·뒤틀기·기울기
+export type CharStyle = { ch: string; color_set?: string; stroke_set?: string | null; edge_set?: number; font?: string; scale?: number; warp?: Warp };
+export const charOf = (c: Content, i: number): CharStyle | undefined => (c.chars?.[i]?.ch === (c.translated ?? "")[i] ? c.chars?.[i] : undefined);
 //응답이 200 이 아니면 본문(백엔드 에러 내용)을 담아 던진다
 const okJson = async (r: Response) => {
   if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 300)}`);
@@ -81,8 +93,12 @@ const post_image = async (path: string, page: string, contents?: Content[], extr
 
 //인페인팅: 결과가 PNG 바이트로 오니 blob URL 로 받는다 (base64 문자열보다 작고 디코드가 없음)
 //src: 지울 바탕 이미지 (기본은 원본 페이지)
-const post_inpaint = async (path: string, page: string, contents: Content[], src = page) => {
+//model: 지우는 모델 (설정의 Inpainting model. lama 또는 flux)
+//tile: 조각의 최대 한 변 (안 주면 모델 기본값)
+const post_inpaint = async (path: string, page: string, contents: Content[], src = page, model = "lama", tile?: number) => {
   const form = new FormData();
+  form.append("model", model);
+  if (tile) form.append("tile", String(tile));
   form.append("file", await (await fetch(src)).blob(), "image.png");
   form.append("contents", JSON.stringify(contents.map(({ pos, mask_area, mask, bubble_area, bubble_mask }) => ({ pos, mask_area, mask, bubble_area, bubble_mask }))));
   const r = await fetch(`${API}/${path}`, { method: "POST", body: form });
@@ -158,17 +174,18 @@ const post_pair = async (path: string, page: string, erased: string, contents: P
   if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 300)}`);
   return URL.createObjectURL(await r.blob());
 };
-//효과음을 그린 그림과, 상자 id → 글자가 그려진 자리(응답 머리 X-Text-Boxes. 화면에서 그 자리를 눌러 글자를 고른다)
-const post_sfx = async (page: string, erased: string, contents: Content[], sfxFont: string) => {   //sfxFont: 설정의 효과음 폰트. 상자에 폰트가 따로 정해져 있으면 그 폰트
+//효과음 상자마다 원본에서 잰 값 (글자색·회전·늘이기·글자 크기·중복 상자). 화면이 이 값으로 효과음을 그린다 (sfx.ts, 11-28)
+const post_measure = async (page: string, erased: string, contents: Content[]) => {
   const form = new FormData();
   form.append("file", await (await fetch(page)).blob(), "image.png");
   form.append("erased", await (await fetch(erased)).blob(), "erased.png");
-  //group: 이은 상자는 글씨체를 같이 쓴다. 사람이 그린 상자는 글자 마스크(SAM 2.1)도 보내 그걸로 잰다
-  form.append("contents", JSON.stringify(sfxTargets(contents).map(({ id, pos, mask_area, word, box_word, translated, group, letter, mask, font, font_size, angle, color_set, stroke_set, size, move }) => ({ id, pos, mask_area, word, box_word, translated, group, letter, mask: letter ? mask : undefined, font: font ?? sfxFont, font_size, angle, color_set, stroke_set, size, move }))));
-  const r = await fetch(`${API}/sfx_render`, { method: "POST", body: form });
+  form.append("contents", JSON.stringify(contents.filter((c) => c.sfx).map(({ id, pos, mask_area, word, box_word, translated, group, letter, mask, font_size, angle, sfx }) => ({ id, pos, mask_area, word, box_word, translated, group, letter, mask: letter ? mask : undefined, font_size, angle, sfx }))));
+  const r = await fetch(`${API}/sfx_measure`, { method: "POST", body: form });
   if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 300)}`);
-  return { image: URL.createObjectURL(await r.blob()), boxes: JSON.parse(r.headers.get("X-Text-Boxes") ?? "{}") as { [id: string]: area } };
+  return (await r.json()) as Record<string, Look>;
 };
+//잴 때의 상자 (이게 바뀌면 다시 잰다)
+const lookKey = (c: Content) => `${c.pos.join(",")}|${c.mask_area?.join(",") ?? ""}|${c.mask?.length ?? 0}|${c.group ?? ""}|${c.box_word ?? ""}`;
 
 export function Project({
   project,
@@ -298,11 +315,6 @@ export function Project({
     for (const p of project.pages) if (project.erased[p.file]) out[`${API}${p.url}`] = `${API}${project.erased[p.file]}?t=${Date.now()}`;
     return out;
   }); //페이지별로 글자를 지운 이미지 (blob URL 또는 저장된 파일 URL)
-  const [sfxImgs, setSfxImgs] = useState<{ [page: string]: string }>({}); //지운 이미지 위에 효과음까지 그린 것 (blob URL). 번역 뷰·내보내기의 바탕
-  const [sfxBoxes, setSfxBoxes] = useState<{ [page: string]: { [id: string]: area } }>({}); //그 그림에서 효과음 글자가 그려진 자리 (상자 id 별)
-  const sfxKeys = useRef<{ [page: string]: string }>({}); //마지막으로 그린 조건 (지운 이미지 + 효과음 번역문). 같으면 다시 안 그린다
-  const sfxWants = useRef<{ [page: string]: { key: string; contents?: Content[]; erased?: string; font: string } }>({}); //페이지별로 가장 마지막에 그려 달라고 한 조건
-  const sfxRuns = useRef<{ [page: string]: Promise<void> }>({}); //페이지별로 지금 돌고 있는 효과음 그리기 (끝나면 지워짐)
 
   //자동 저장 (코하루처럼): 상자·번역이 바뀌면 0.8초 뒤 project.json 에 씀. 첫 렌더는 건너뜀
   const firstSave = useRef(true);
@@ -320,24 +332,52 @@ export function Project({
     return () => window.clearTimeout(id);
   }, [pageContents, fileOf, name]);
 
-  //인페인팅 결과 저장/삭제 (PNG 파일로)
+  //지운 그림 저장/삭제 (PNG 파일로). 저장 못 해도 화면에는 지장 없다
+  const erasedUrl = (page: string) => fileOf[page] && `${API}/projects/${encodeURIComponent(name)}/erased/${encodeURIComponent(fileOf[page])}`;
   const saveErased = async (page: string, url: string) => {
-    const file = fileOf[page];
-    if (!file) return;
-    const blob = await (await fetch(url)).blob();
-    await fetch(`${API}/projects/${encodeURIComponent(name)}/erased/${encodeURIComponent(file)}`, { method: "PUT", body: blob, headers: { "Content-Type": "image/png" } }).catch(() => {});
+    const at = erasedUrl(page);
+    if (at) await fetch(at, { method: "PUT", body: await (await fetch(url)).blob(), headers: { "Content-Type": "image/png" } }).catch(() => {});
   };
   const deleteErased = (page: string) => {
-    const file = fileOf[page];
-    if (file) fetch(`${API}/projects/${encodeURIComponent(name)}/erased/${encodeURIComponent(file)}`, { method: "DELETE" }).catch(() => {});
+    const at = erasedUrl(page);
+    if (at) fetch(at, { method: "DELETE" }).catch(() => {});
   };
 
   //렌더 폰트. 기본은 시스템 Malgun Gothic, 나머지는 백엔드(/fonts)가 주는 koharu 내장 폰트
   const [font, set_font] = useState<FontChoice>(() => { const f = loadSettings().fontFamily; return f ? { family: f } : DEFAULT_FONT; });   //저장해 둔 이름으로 시작하고, 글꼴 목록이 오면 파일 경로까지 채운다
-  const [sfxFont, setSfxFont] = useState<FontChoice>(() => ({ family: loadSettings().sfxFontFamily ?? DEFAULT_SFX_FONT }));   //효과음은 백엔드가 그리니 이름만 있으면 된다
+  const [sfxFont, setSfxFont] = useState<FontChoice>(() => ({ family: loadSettings().sfxFontFamily ?? DEFAULT_SFX_FONT }));   //이름만. 폰트 파일은 그릴 때 받는다 (ensureBoxFonts)
   const [allFont, setAllFont] = useState<FontChoice[]>([]);
-  const fontChoices = useMemo(() => [DEFAULT_FONT, ...allFont], [allFont]);
-  const sfxFontChoices = useMemo(() => [AUTO_SFX_FONT, ...allFont], [allFont]);
+  const fontChoices = useMemo(() => [DEFAULT_FONT, ...allFont], [allFont]);   //모든 언어의 폰트 (상자에 적힌 폰트 이름 → 파일)
+  //설정·TEXT 목록에서 고를 수 있는 폰트는 번역 언어의 묶음만 (11-27). 묶음이 없는 언어는 한국어 묶음
+  const [fontSets, setFontSets] = useState<FontSets | null>(null);
+  const langSet = fontSets?.sets[fontSets.languages[settings.target] ?? "ko"];
+  const langFonts = useMemo(() => (langSet ? langSet.fonts.flatMap((n) => allFont.filter((f) => f.family === n)) : allFont), [langSet, allFont]);
+  const langDefault = useMemo<FontChoice>(() => (langSet ? langFonts.find((f) => f.family === langSet.dialogue) ?? { family: langSet.dialogue } : DEFAULT_FONT), [langSet, langFonts]);   //그 언어의 대사 기본 폰트 (한국어는 시스템 Malgun Gothic)
+  const langFontChoices = useMemo(() => (langFonts.includes(langDefault) ? langFonts : [langDefault, ...langFonts]), [langFonts, langDefault]);
+  const sfxFontChoices = useMemo(() => [AUTO_SFX_FONT, ...langFonts], [langFonts]);
+  //효과음 폰트 (상자에 폰트가 없을 때): 설정의 효과음 폰트. Auto 면 글자 크기(look.cap) ÷ 페이지 폭 ≥ 5% 면 큰 글씨 폰트, 아니면 작은 글씨 폰트
+  //크기를 모르는 옛 상자는 한국어 Jua, 다른 언어는 작은 글씨 폰트 (Jua 에는 그 언어 글자가 없다)
+  const withSfxFont = (cs: Content[], pageW: number) => {
+    const big = settings.sfxBig || langSet?.big, small = settings.sfxSmall || langSet?.small;
+    const base = (fontSets?.languages[settings.target] ?? "ko") === "ko" ? "Jua" : small ?? "Jua";
+    const pick = (c: Content) => {
+      if (sfxFont.family !== AUTO_SFX_FONT.family) return sfxFont.family;
+      const size = c.look?.cap ?? c.font_size;
+      return size && pageW && big && small ? (size / pageW >= 0.05 ? big : small) : base;
+    };
+    return cs.map((c) => (c.sfx && !c.font ? { ...c, font: pick(c) } : c));
+  };
+  const sfxOpts = { alphabet: langSet?.alphabet, skew: langSet?.skew };
+  //묶음에 upper 가 있으면(알파벳·키릴 문자) 대사를 대문자로 그린다. 실제 번역판 만화가 그렇게 찍는다. 저장된 번역문은 그대로 두고 그릴 때만 바꾼다 (효과음은 백엔드가 대문자로)
+  const upper = !!langSet?.upper;
+  const shout = (cs: Content[]) => (upper ? cs.map((c) => (c.translated ? { ...c, translated: c.translated.toLocaleUpperCase() } : c)) : cs);
+  useEffect(() => {   // 번역 언어를 바꿔 지금 폰트가 그 언어 묶음에 없으면: 대사는 그 언어의 기본 폰트, 효과음은 Auto
+    if (!langSet || !allFont.length) return;
+    if (!langFontChoices.some((f) => f.family === font.family)) set_font(langDefault);
+    if (sfxFont.family !== AUTO_SFX_FONT.family && !langFonts.some((f) => f.family === sfxFont.family)) setSfxFont(AUTO_SFX_FONT);
+    const gone = (n: string) => !!n && !langFonts.some((f) => f.family === n);   //Auto 의 큰 글씨·작은 글씨로 고른 폰트가 새 언어 묶음에 없으면 언어 기본값으로
+    if (gone(settings.sfxBig) || gone(settings.sfxSmall)) setSettings((s) => ({ ...s, sfxBig: gone(s.sfxBig) ? "" : s.sfxBig, sfxSmall: gone(s.sfxSmall) ? "" : s.sfxSmall }));
+  }, [langSet, allFont, langFontChoices, font.family, sfxFont.family]);
   //설정·글꼴을 바꿀 때마다 localStorage 에. 글꼴 목록이 오면 저장해 둔 글꼴을 다시 고른다
   useEffect(() => saveSettings(settings, font.family, sfxFont.family), [settings, font.family, sfxFont.family]);
   useEffect(() => {   // 이름만 아는 글꼴(저장돼 있던 것)은 글꼴 목록이 오면 파일 경로까지 채운다
@@ -376,16 +416,19 @@ export function Project({
   //처음 PROCESS 할 때 백엔드가 AI 패키지·모델을 받는다. 끝날 때까지 준비 창을 띄운다
   type SetupState = { state: string; text: string; pct: number | null };
   const [setup, setSetup] = useState<SetupState | null>(null);
-  const prepareModels = async () => {
-    let s: SetupState = await fetch(`${API}/setup/prepare`, { method: "POST" }).then(okJson);
+  //base: "setup" = AI 모델, "flux" = 지우기 모델이 FLUX 일 때 실행 프로그램과 모델 (처음 한 번)
+  const prepare = (base: string, label: string) => async () => {
+    let s: SetupState = await fetch(`${API}/${base}/prepare`, { method: "POST" }).then(okJson);
     while (s.state !== "ready") {
       setSetup(s);
-      if (s.state === "error") throw new Error(`Model setup: ${s.text}`);
+      if (s.state === "error") throw new Error(`${label} setup: ${s.text}`);
       await new Promise((r) => setTimeout(r, 1000));
-      s = await fetch(`${API}/setup/status`).then(okJson);
+      s = await fetch(`${API}/${base}/status`).then(okJson);
     }
     setSetup(null);
   };
+  const prepareModels = prepare("setup", "Model");
+  const prepareFlux = prepare("flux", "FLUX");
 
   useEffect(() => {
     if (!backendUp) return;
@@ -409,6 +452,7 @@ export function Project({
       .catch(() => {
         setAllFont([]);
       });
+    fetch(`${API}/fontsets`).then((r) => r.json()).then(setFontSets).catch(() => {});
   }, [backendUp]);
 
 //DETECT: 상자만 찾는다 (OCR 없음). ＋ 로 그린 상자는 지우지 않고 뒤에 붙인다
@@ -440,7 +484,7 @@ const handle_detect = async (page=selectedPage!)=>{
 const read_boxes = async (page: string, boxes: Content[]) => {
   if (!boxes.length) return boxes;
   const res: Content[] = await post_image("ocr", page, boxes.map(({ id, pos, bubble, bubble_area, bubble_mask, user, sfx, group, order }) => ({ id, pos, bubble, bubble_area, bubble_mask, user, sfx, group, order })) as Content[], { ocr: settings.ocr });
-  const style = new Map(boxes.map(({ id, color_set, stroke_set, font, size, move }) => [id, { ...(color_set !== undefined && { color_set }), ...(stroke_set !== undefined && { stroke_set }), ...(font !== undefined && { font }), ...(size !== undefined && { size }), ...(move !== undefined && { move }) }]));
+  const style = new Map(boxes.map(({ id, color_set, stroke_set, edge_set, font, size, move }) => [id, { ...(color_set !== undefined && { color_set }), ...(stroke_set !== undefined && { stroke_set }), ...(edge_set !== undefined && { edge_set }), ...(font !== undefined && { font }), ...(size !== undefined && { size }), ...(move !== undefined && { move }) }]));
   return res.map((c) => ({ ...c, ...style.get(c.id) }));
 };
 const handle_ocr = async (page: string, contents: Content[] = pageContents[page] ?? []) => {
@@ -512,7 +556,7 @@ const handle_translate_pages = async (targets: string[]) => {
       done[page] = applyTranslations(pageContents[page], (c) => merged.translations[gid(pi, c.id)]);
     }
     setPageContents((prev) => ({ ...prev, ...done }));
-    for (const page of detected) await ensureSfx(page, done[page]);
+    for (const page of detected) await ensureLooks(page, done[page]);
     if (merged.error) throw merged.error;
 }
 
@@ -520,7 +564,8 @@ const handle_inpaint=async(inpaint_model:string=inpaintModel,page=selectedPage!,
     const contents = target ?? pageContents[page];
     if (!contents || !contents.length)return;
     await prepareModels();
-    const image = await post_inpaint(inpaint_model,page,contents,base);
+    if (settings.inpaint === "flux") await prepareFlux();
+    const image = await post_inpaint(inpaint_model,page,contents,base,settings.inpaint);
     setErased(page, image);
     return image;
 }
@@ -532,31 +577,23 @@ const setErased = (page: string, image: string) => {
     })
     void saveErased(page, image);
 }
-  //효과음 렌더 갱신: 지운 이미지가 있고 번역된 의성어 상자가 있으면 백엔드에 그려 달라고 한다. 조건이 전과 같으면 건너뜀
-  const ensureSfx = async (page: string, contents = pageContents[page], erased = inpaintedImgs[page]) => {
-    const targets = contents ? sfxTargets(contents) : [];
-    const key = erased && targets.length ? `${erased}|${sfxFont.family}|${targets.map((c) => `${c.id}:${c.translated}:${c.pos.join(",")}:${c.font ?? ""}:${c.color_set ?? ""}:${c.stroke_set === undefined ? "auto" : c.stroke_set}:${c.size ?? ""}:${c.move?.join(",") ?? ""}`).join("|")}` : "";
-    if (sfxKeys.current[page] === key) return sfxRuns.current[page];
-    sfxKeys.current[page] = key;
-    sfxWants.current[page] = { key, contents, erased, font: sfxFont.family };
-    //그리는 중이면 새 요청을 보내지 않는다. 지금 것이 끝나면 그때의 마지막 조건으로 한 번 더 그린다 (11-27)
-    //전에는 색 창에서 끌거나 글자를 칠 때마다 요청이 하나씩 쌓였고, 마지막 것이 끝나야 화면이 바뀌어서 30번 바꾸면 63초 뒤에 보였다
-    return (sfxRuns.current[page] ??= (async () => {
+  //효과음 상자의 잰 값(look)이 없거나 잴 때와 상자가 달라졌으면 백엔드에 잰다 (지운 그림이 있어야 한다). 같은 쪽을 동시에 두 번 재지 않는다
+  //돌려주는 것: 잰 값을 넣은 상자들 (잴 것이 없으면 받은 그대로)
+  const measuring = useRef<{ [page: string]: Promise<Content[] | undefined> }>({});
+  const ensureLooks = async (page: string, contents = pageContents[page], erased = inpaintedImgs[page]): Promise<Content[] | undefined> => {
+    if (!contents || !erased || !contents.some((c) => c.sfx && c.translated?.trim() && c.look?.k !== lookKey(c))) return contents;
+    return (measuring.current[page] ??= (async () => {
       try {
-        for (;;) {
-          const w = sfxWants.current[page];
-          const res = w.key ? await prepareModels().then(() => post_sfx(page, w.erased!, w.contents!, w.font)).catch((e) => { setProgress(`Render error: ${(e as Error).message}`); return undefined; }) : undefined;
-          if (sfxKeys.current[page] === undefined) break; //그 사이 이 페이지의 상자를 다 지웠다 → 버린다
-          setSfxImgs((prev) => {
-            if (prev[page]?.startsWith("blob:")) URL.revokeObjectURL(prev[page]);
-            const next = { ...prev };
-            if (res) next[page] = res.image; else delete next[page];
-            return next;
-          });
-          setSfxBoxes((prev) => ({ ...prev, [page]: res?.boxes ?? {} }));
-          if (sfxWants.current[page].key === w.key) break; //그리는 동안 더 안 바뀌었다
-        }
-      } finally { delete sfxRuns.current[page]; }
+        await prepareModels();
+        const looks = await post_measure(page, erased, contents);
+        const keys = new Map(contents.map((c) => [c.id, lookKey(c)]));
+        const put = (c: Content) => (looks[c.id] && keys.get(c.id) === lookKey(c) ? { ...c, look: { ...looks[c.id], k: lookKey(c) } } : c);
+        setPageContents((prev) => ({ ...prev, [page]: (prev[page] ?? []).map(put) }));
+        return contents.map(put);
+      } catch (e) {
+        setProgress(`Measure error: ${(e as Error).message}`);
+        return contents;
+      } finally { delete measuring.current[page]; }
     })());
   };
   const handle_all = async (targets:string[]=pages)=>{
@@ -626,7 +663,7 @@ const setErased = (page: string, image: string) => {
     for (const [i, page] of targets.entries()) {
       if (!sfxTargets(done[page]).length) continue;
       setProgress(`RENDER ${i + 1}/${targets.length}`);
-      await ensureSfx(page, done[page], erasedNow[page] ?? inpaintedImgs[page]);
+      await ensureLooks(page, done[page], erasedNow[page] ?? inpaintedImgs[page]);
     }
     setView("rendered");
     if (error) throw error;
@@ -649,15 +686,12 @@ const setErased = (page: string, image: string) => {
     const page = selectedPage;
     if (!page) return;
     setPageContents((prev) => ({ ...prev, [page]: [] }));
-    for (const set of [setInpaintedImgs, setSfxImgs]) {
-      set((prev) => {
-        if (prev[page]?.startsWith("blob:")) URL.revokeObjectURL(prev[page]);
-        const next = { ...prev };
-        delete next[page];
-        return next;
-      });
-    }
-    delete sfxKeys.current[page];
+    setInpaintedImgs((prev) => {
+      if (prev[page]?.startsWith("blob:")) URL.revokeObjectURL(prev[page]);
+      const next = { ...prev };
+      delete next[page];
+      return next;
+    });
     deleteErased(page);
     setProgress("Removed all boxes on this page");
   };
@@ -670,6 +704,28 @@ const setErased = (page: string, image: string) => {
       if (erased) setErased(page, await post_pair("restore", page, erased, [{ pos: c.pos, mask_area: c.mask_area, mask: c.mask }]));
       removeBox(id);
     } catch (e) { setProgress(`Restore error: ${(e as Error).message}`); }
+  };
+  //고급 지우기 (TEXT 패널의 Advanced erase 버튼, 11-27): 고른 상자를 FLUX.3 Klein 으로 다시 지운다. 설정의 지우기 모델이 LaMa 여도 FLUX 로
+  //상자마다: 그 자리를 원본으로 되돌리고(/restore) → 그 상자만 FLUX 로 지운다. 상자를 쪼개지 않게 조각을 크게(2048) 준다
+  const advancedErase = async (ids: number[]) => {
+    const page = selectedPage;
+    const boxes = (page ? pageContents[page] ?? [] : []).filter((c) => ids.includes(c.id));
+    let erased = page ? inpaintedImgs[page] : undefined;
+    if (!page || !boxes.length) return;
+    if (!erased) return setProgress("Advanced erase: run PROCESS on this page first");
+    try {
+      await prepareModels();
+      await prepareFlux();
+      for (const [i, c] of boxes.entries()) {
+        setProgress(`ADVANCED ERASE ${i + 1}/${boxes.length}`);
+        const restored = await post_pair("restore", page, erased, [{ pos: c.pos, mask_area: c.mask_area, mask: c.mask }]);
+        const image = await post_inpaint(inpaintModel, page, [c], restored, "flux", 2048);
+        URL.revokeObjectURL(restored);
+        setErased(page, image);
+        erased = image;
+      }
+      setProgress(`Advanced erase done · ${boxes.length}`);
+    } catch (e) { setProgress(`Advanced erase error: ${(e as Error).message}`); }
   };
   //붓으로 칠한 자리를 LaMa 로 지운다 (지운 이미지가 있으면 그 위에, 없으면 원본에)
   const eraseStroke = async (page: string, path: [number, number][]) => {
@@ -792,14 +848,12 @@ const setErased = (page: string, image: string) => {
   };
   const curInpainted = selectedPage ? inpaintedImgs[selectedPage] : undefined;
   const curContents = selectedPage ? pageContents[selectedPage] : undefined;
-  const curSfx = selectedPage ? sfxImgs[selectedPage] : undefined;
-  //보고 있는 페이지의 효과음 번역문이 바뀌면(TEXT 패널에서 고친 것 포함), 설정의 효과음 폰트가 바뀌면 다시 그린다
+  //보고 있는 쪽의 효과음 상자를 아직 안 쟀으면 잰다 (불러온 프로젝트, 새로 그린 상자, 번역문이 새로 생긴 상자)
   useEffect(() => {
-    if (selectedPage && curInpainted) void ensureSfx(selectedPage, curContents, curInpainted);
-  }, [selectedPage, curInpainted, curContents, sfxFont.family]);
-  //화면에 그려진 번역 글자의 자리 (상자 id 별): 대사는 캔버스가 그리며 알려준 것(frames), 효과음은 백엔드가 알려준 것(sfxBoxes)
+    if (selectedPage && curInpainted) void ensureLooks(selectedPage, curContents, curInpainted);
+  }, [selectedPage, curInpainted, curContents]);
+  //화면에 그려진 번역 글자의 자리 (상자 id 별). 대사·효과음 모두 캔버스가 그리며 알려준다
   const [frames, setFrames] = useState<Map<number, Frame>>(new Map());
-  const sfxFrames = useMemo(() => new Map(Object.entries((selectedPage && sfxBoxes[selectedPage]) || {}).map(([id, [x1, y1, x2, y2]]) => [Number(id), { cx: (x1 + x2) / 2, cy: (y1 + y2) / 2, x: (x1 - x2) / 2, y: (y1 - y2) / 2, w: x2 - x1, h: y2 - y1, angle: 0 } as Frame])), [sfxBoxes, selectedPage]);
   const hasInpainted = !!curInpainted;
   const hasRendered = !!curContents?.some((c) => c.translated);
   const shownView: View = view === "rendered" && hasRendered ? "rendered" : view !== "original" && hasInpainted ? "inpainted" : "original";
@@ -810,18 +864,19 @@ const setErased = (page: string, image: string) => {
     let stale = false;
     (async () => {
       await ensureFont(font);
-      await ensureBoxFonts(curContents ?? []);
-      const withSfx = shownView === "rendered" && !!curSfx; //효과음은 백엔드가 그린 바탕에 이미 들어 있으니 캔버스로는 대사만
-      const image = await loadImage(shownView === "original" ? selectedPage : (withSfx ? curSfx : curInpainted) ?? selectedPage);
-      await loadMasks(curContents ?? []);
+      const image = await loadImage(shownView === "original" ? selectedPage : curInpainted ?? selectedPage);
+      const W = image.naturalWidth, H = image.naturalHeight, cs = withSfxFont(curContents ?? [], W);
+      await ensureBoxFonts(cs);
+      await loadMasks(cs);
       if (stale) return;
-      setFrames(renderPage(canvas, image, withSfx ? nonSfx(curContents ?? []) : curContents ?? [], font, shownView === "rendered", curContents ?? []));
+      const rendered = shownView === "rendered";
+      setFrames(renderPage(canvas, image, shout(nonSfx(cs)), font, rendered, cs, rendered ? (ctx) => drawSfx(ctx, cs, W, H, sfxOpts) : undefined));   //효과음은 잰 값으로 캔버스가 그린다 (sfx.ts)
       setImgSize([image.naturalWidth, image.naturalHeight]);
     })().catch((e) => setProgress(`Error: ${(e as Error).message}`));
     return () => {
       stale = true;
     };
-  }, [selectedPage, curInpainted, curSfx, curContents, font, shownView]);
+  }, [selectedPage, curInpainted, curContents, font, shownView, upper, sfxFont.family, settings.sfxBig, settings.sfxSmall, langSet, fontSets]);
 
   //번호는 프로젝트 안 순서(0001_...) 그대로. 폴더 선택 미지원 브라우저면 zip 다운로드
   //EXPORT 는 항상 전체 페이지 (선택과 무관)
@@ -833,14 +888,15 @@ const setErased = (page: string, image: string) => {
     const dir = desktop ? undefined : await pickFolder();
     if ((desktop && folder === null) || dir === null) return; //취소
     await ensureFont(font);
-    await ensureBoxFonts(targets.flatMap((p) => pageContents[p] ?? []));
-    for (const page of targets) await ensureSfx(page); //불러온 프로젝트처럼 아직 효과음을 안 그린 페이지
+    const measured: PageContents = {};
+    for (const page of targets) measured[page] = (await ensureLooks(page)) ?? []; //불러온 프로젝트처럼 아직 효과음을 안 잰 페이지
     const files: ExportFile[] = [];
     let done = 0;
     await parallel(targets, 4, async (page) => {   //4장씩 동시에 (코하루와 같음)
-      const i = pages.indexOf(page);
-      const sfx = sfxImgs[page];
-      const file = { name: pageFileName(i, names?.[i]), blob: await renderToPng(sfx ?? inpaintedImgs[page] ?? page, sfx ? nonSfx(pageContents[page] ?? []) : pageContents[page] ?? [], font) };
+      const i = pages.indexOf(page), base = inpaintedImgs[page] ?? page;
+      const image = await loadImage(base), W = image.naturalWidth, H = image.naturalHeight, cs = withSfxFont(measured[page], W);
+      await ensureBoxFonts(cs);
+      const file = { name: pageFileName(i, names?.[i]), blob: await renderToPng(base, shout(nonSfx(cs)), font, cs, (ctx) => drawSfx(ctx, cs, W, H, sfxOpts)) };
       if (folder) await saveToFolderDesktop(folder, file);
       else if (dir) await saveToFolder(dir, file);
       else files.push(file);
@@ -902,10 +958,8 @@ const setErased = (page: string, image: string) => {
 
   const contents = pageContents[selectedPage!] ?? [];
   useEffect(() => setSelected([]), [selectedPage]);   //쪽을 바꾸면 고른 것을 푼다 (상자 id 는 쪽마다 따로라 다른 쪽의 같은 번호가 골라진다)
-  const withSfxShown = shownView === "rendered" && !!curSfx;
-  const shownFrames = useMemo(() => new Map([...frames, ...(withSfxShown ? sfxFrames : [])]), [frames, sfxFrames, withSfxShown]);
   //번역 글자 끌어 옮기기(dx, dy). 끄는 동안은 테두리만 따라가고, 놓으면 상자에 적어 다시 그린다
-  //done: 놓은 뒤 새 그림이 올 때까지(효과음은 0.5초쯤) 테두리를 놓은 자리에 둔다
+  //done: 놓은 뒤 새 자리에 그려질 때까지 테두리를 놓은 자리에 둔다
   const [textDrag, setTextDrag] = useState<{ id: number; sx: number; sy: number; dx: number; dy: number; done?: boolean } | null>(null);
   const startTextDrag = (e: React.PointerEvent, id: number) => {
     if (e.button !== 0) return;
@@ -928,12 +982,107 @@ const setErased = (page: string, image: string) => {
     if (!c || (!d.dx && !d.dy)) return setTextDrag(null);   //안 움직였으면 고르기만
     editContent(d.id, { move: [(c.move?.[0] ?? 0) + d.dx, (c.move?.[1] ?? 0) + d.dy] });
     setTextDrag({ ...d, done: true });
-    setTimeout(() => setTextDrag((cur) => (cur === null || cur.id !== d.id || !cur.done ? cur : null)), 4000);   //새 그림이 끝내 안 오면(오류) 테두리를 풀어 준다
+    setTimeout(() => setTextDrag((cur) => (cur === null || cur.id !== d.id || !cur.done ? cur : null)), 4000);   //자리가 끝내 안 바뀌면 테두리를 풀어 준다
   };
-  const dragFrame = textDrag ? shownFrames.get(textDrag.id) : undefined;
+  const dragFrame = textDrag ? frames.get(textDrag.id) : undefined;
   useEffect(() => {
     setTextDrag((cur) => (cur?.done ? null : cur));   //놓은 뒤 그 글자가 새 자리에 그려졌다 → 테두리는 이제 새 자리를 따른다
   }, [dragFrame]);
+  //상자 크기 바꾸기 (11-28): 글자를 하나 고르면 그 글자 자리(c.box, 없으면 그려진 글자 테두리)에 손잡이 8개. 끌면 자리가 바뀌고 놓으면 c.box 로 적는다 (옮긴 양 move 는 자리에 합친다)
+  const [boxDrag, setBoxDrag] = useState<{ id: number; handle: string; start: area; rect: area } | null>(null);
+  const boxOf = (id: number): area | undefined => {
+    const c = contents.find((x) => x.id === id), f = frames.get(id);
+    return c?.box ?? (f ? [f.cx + f.x, f.cy + f.y, f.cx + f.x + f.w, f.cy + f.y + f.h] : undefined);
+  };
+  const startBoxDrag = (e: React.PointerEvent, id: number, handle: string, rect: area) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    (e.currentTarget as Element).setPointerCapture(e.pointerId);
+    setBoxDrag({ id, handle, start: rect, rect });
+  };
+  const onBoxMove = (e: React.PointerEvent) => {
+    const d = boxDrag;
+    if (!d) return;
+    const [x, y] = toImg(e), r: area = [...d.start];
+    if (d.handle.includes("w")) r[0] = Math.max(0, Math.min(x, r[2] - 10));   //쪽 밖으로는 안 나간다
+    if (d.handle.includes("e")) r[2] = Math.min(imgSize[0], Math.max(x, r[0] + 10));
+    if (d.handle.includes("n")) r[1] = Math.max(0, Math.min(y, r[3] - 10));
+    if (d.handle.includes("s")) r[3] = Math.min(imgSize[1], Math.max(y, r[1] + 10));
+    setBoxDrag({ ...d, rect: r });
+  };
+  const onBoxUp = () => {
+    const d = boxDrag;
+    if (!d) return;
+    setBoxDrag(null);
+    if (d.rect.some((v, i) => v !== d.start[i])) editContent(d.id, { box: d.rect.map(Math.round) as area, move: undefined });
+  };
+  //휠로 글자 크기 (11-28): 고른 글자 위에서 휠을 굴리면 고른 것 전부의 Size px 가 10% 씩 커지거나 작아진다. Size px 가 없으면 지금 그려진 크기에서 시작
+  const viewRef = useRef<HTMLDivElement>(null);
+  const wheelRef = useRef<(e: WheelEvent) => void>(() => {});
+  wheelRef.current = (e: WheelEvent) => {
+    const el = (e.target as Element | null)?.closest?.("[data-text],[data-boxfor]") as HTMLElement | SVGElement | null;
+    const id = el ? Number(el.getAttribute("data-text") ?? el.getAttribute("data-boxfor")) : NaN;
+    const page = selectedPage;
+    if (!page || !selected.includes(id)) return;
+    e.preventDefault();
+    const up = e.deltaY < 0;
+    const sizes = new Map(selected.map((i) => {
+      const c = contents.find((x) => x.id === i);
+      const cur = Math.round(c?.size ?? frames.get(i)?.size ?? c?.font_size ?? 40);
+      const next = Math.round(cur * (up ? 1.1 : 1 / 1.1));
+      return [i, Math.max(4, Math.min(999, next === cur ? cur + (up ? 1 : -1) : next))];
+    }));
+    setPageContents((prev) => ({ ...prev, [page]: (prev[page] ?? []).map((c) => (sizes.has(c.id) ? { ...c, size: sizes.get(c.id) } : c)) }));
+  };
+  useEffect(() => {
+    const el = viewRef.current;
+    if (!el) return;
+    const on = (e: WheelEvent) => wheelRef.current(e);
+    el.addEventListener("wheel", on, { passive: false });   //React 의 onWheel 은 페이지 스크롤을 못 막는다
+    return () => el.removeEventListener("wheel", on);
+  }, []);
+  //뒤틀기 창(Warp Text)·기울기 막대(Skew) (11-28): 고른 효과음에 건다. 바꾸는 대로 보이고 Cancel 이면 열기 전 값으로
+  //창에서 바꾼 칸만 고른 상자들에 넣는다: 다른 칸과 다른 상자의 값은 그대로
+  //letter: By letter 로 고른 글자 자리. 있으면 그 글자의 뒤틀기(chars[letter].warp)를 고친다 (상자 하나만)
+  const [warpFor, setWarpFor] = useState<{ ids: number[]; before: Record<number, Warp | undefined>; value: Warp; letter?: number } | null>(null);
+  const openWarp = useCallback((ids: number[], letter?: number) => {
+    const sfx = contents.filter((c) => c.sfx && ids.includes(c.id));
+    if (!sfx.length) return;
+    if (letter != null) return setWarpFor({ ids: [sfx[0].id], letter, before: { [sfx[0].id]: charOf(sfx[0], letter)?.warp }, value: { ...NO_WARP, ...(charOf(sfx[0], letter)?.warp ?? sfx[0].warp) } });
+    setWarpFor({ ids: sfx.map((c) => c.id), before: Object.fromEntries(sfx.map((c) => [c.id, c.warp])), value: { ...NO_WARP, ...sfx[0].warp } });
+  }, [contents]);
+  //글자 하나의 서식을 고친다 (By letter). 값이 undefined 면 그 칸을 지우고, 남은 것이 없으면 그 글자의 서식을 지운다
+  const editChar = useCallback((id: number, index: number, patch: Partial<CharStyle>) => {
+    const page = selectedPage;
+    if (!page) return;
+    setPageContents((prev) => ({ ...prev, [page]: (prev[page] ?? []).map((c) => {
+      const ch = (c.translated ?? "")[index];
+      if (c.id !== id || !ch) return c;
+      const next: CharStyle = { ...charOf(c, index), ...patch, ch };
+      for (const k of Object.keys(next) as (keyof CharStyle)[]) if (next[k] === undefined) delete next[k];
+      const chars = { ...(c.chars ?? {}) };
+      if (Object.keys(next).length > 1) chars[index] = next; else delete chars[index];
+      return { ...c, chars: Object.keys(chars).length ? chars : undefined };
+    }) }));
+  }, [selectedPage]);
+  const changeWarp = (w: Warp) => {
+    const page = selectedPage, d = warpFor;
+    if (!page || !d) return;
+    setWarpFor({ ...d, value: w });
+    const part = Object.fromEntries(Object.entries(w).filter(([k, v]) => d.value[k as keyof Warp] !== v)) as Partial<Warp>;
+    if (d.letter != null) {   // 글자 하나: 처음 열 때 그 글자 값이 없으면 상자 전체 값에서 시작한다
+      const c = contents.find((x) => x.id === d.ids[0]);
+      if (c) editChar(c.id, d.letter, { warp: cleanWarp({ ...NO_WARP, ...(charOf(c, d.letter)?.warp ?? c.warp), ...part }) });
+      return;
+    }
+    setPageContents((prev) => ({ ...prev, [page]: (prev[page] ?? []).map((c) => (d.ids.includes(c.id) ? { ...c, warp: cleanWarp({ ...NO_WARP, ...c.warp, ...part }) } : c)) }));
+  };
+  const cancelWarp = () => {
+    const page = selectedPage, d = warpFor;
+    setWarpFor(null);
+    if (page && d && d.letter != null) return editChar(d.ids[0], d.letter, { warp: d.before[d.ids[0]] });
+    if (page && d) setPageContents((prev) => ({ ...prev, [page]: (prev[page] ?? []).map((c) => (c.id in d.before ? { ...c, warp: d.before[c.id] } : c)) }));
+  };
   //고른 여러 상자의 서식을 한 번에 바꾼다 (TEXT 목록 위 Select 줄 아래의 칸, 11-27)
   const editMany = useCallback((ids: number[], patch: Partial<Content>) => {
     const page = selectedPage;
@@ -950,7 +1099,7 @@ const setErased = (page: string, image: string) => {
   }, [selectedPage]);
   //상자별 폰트(c.font)로 지정된 것들도 파일을 받아 둬야 canvas 가 그 폰트로 그린다
   const ensureBoxFonts = (cs: Content[]) =>
-    Promise.all([...new Set(cs.map((c) => c.font).filter(Boolean))].map((fam) => { const f = fontChoices.find((x) => x.family === fam); return f ? ensureFont(f) : undefined; }));
+    Promise.all([...new Set(cs.flatMap((c) => [c.font, ...Object.values(c.chars ?? {}).map((o) => o.font)]).filter(Boolean))].map((fam) => { const f = fontChoices.find((x) => x.family === fam); return f ? ensureFont(f) : undefined; }));
   //왼쪽 목록에 보여줄 페이지별 글자 상자 수 (detect 전이면 없음)
   const wordCounts = useMemo(
     () => Object.fromEntries(Object.entries(pageContents).map(([p, c]) => [p, c.length])) as Record<string, number>,
@@ -1062,21 +1211,21 @@ const setErased = (page: string, image: string) => {
             {/* 흰 카드는 그림 크기를 그대로 따라간다 (카드에 높이 제한을 주면 그림만 삐져나옴). 그림 최대 높이 = 화면 - 상단바/하단줄/여백/카드 패딩 */}
             <div className={`flex justify-center px-8 pb-8 pt-4 ${fit === "page" ? "h-[calc(100%-2.25rem)] items-center" : "min-h-full items-start"}`}>
               <div className={`inline-block max-w-full rounded-md p-2 ${fullscreen ? "bg-black" : "bg-background shadow-[0_8px_30px_rgba(0,0,0,0.12)] ring-1 ring-black/5"}`}>
-                <div className="relative inline-block overflow-visible">
+                <div ref={viewRef} className="relative inline-block overflow-visible">
                   <canvas
                     ref={canvasRef}
                     className={`block rounded-sm ${
                       fit === "page" ? `h-auto w-auto max-w-full ${fullscreen ? "max-h-[calc(100vh-5.5rem)]" : "max-h-[calc(100vh-10.5rem)]"}` : "h-auto max-w-full"
                     }`}
                   />
-                  {imgSize[0] > 0 && !addingBox && shownView === "rendered" && shownFrames.size > 0 && (() => {
+                  {imgSize[0] > 0 && !addingBox && shownView === "rendered" && frames.size > 0 && (() => {
                     //번역 글자를 눌러 고른다(TEXT 목록과 같은 선택). 끌면 옮긴다 (11-27)
                     const pad = imgSize[0] / 250;
                     const drags = { onPointerMove: onTextMove, onPointerUp: onTextUp, onPointerCancel: onTextUp };
                     //작은 글자가 큰 글자에 가려 못 누르는 일이 없게 큰 것부터 깐다
                     return (
                       <svg className="pointer-events-none absolute inset-0 z-20 h-full w-full touch-none overflow-visible" viewBox={`0 0 ${imgSize[0]} ${imgSize[1]}`} preserveAspectRatio="none">
-                        {[...shownFrames].sort((a, b) => b[1].w * b[1].h - a[1].w * a[1].h).map(([id, f]) => {
+                        {[...frames].sort((a, b) => b[1].w * b[1].h - a[1].w * a[1].h).map(([id, f]) => {
                           const sel = selected.includes(id), d = textDrag?.id === id ? textDrag : null;
                           return (
                             <g key={id} transform={`translate(${f.cx + (d?.dx ?? 0)} ${f.cy + (d?.dy ?? 0)}) rotate(${f.angle})`}>
@@ -1085,6 +1234,22 @@ const setErased = (page: string, image: string) => {
                             </g>
                           );
                         })}
+                        {selected.length === 1 && frames.has(selected[0]) && (() => {   //고른 글자 하나: 글자 자리와 손잡이 8개 (끌면 자리 크기가 바뀐다)
+                          const id = selected[0], r = boxDrag?.id === id ? boxDrag.rect : boxOf(id);
+                          if (!r || textDrag?.id === id) return null;
+                          const k = imgSize[0] / 140, mx = (r[0] + r[2]) / 2, my = (r[1] + r[3]) / 2;
+                          const hs: [string, number, number, string][] = [["nw", r[0], r[1], "nwse-resize"], ["n", mx, r[1], "ns-resize"], ["ne", r[2], r[1], "nesw-resize"], ["w", r[0], my, "ew-resize"], ["e", r[2], my, "ew-resize"], ["sw", r[0], r[3], "nesw-resize"], ["s", mx, r[3], "ns-resize"], ["se", r[2], r[3], "nwse-resize"]];
+                          const ev = { onPointerMove: onBoxMove, onPointerUp: onBoxUp, onPointerCancel: onBoxUp };
+                          return (
+                            <g data-box-handles>
+                              <rect data-boxfor={id} x={r[0]} y={r[1]} width={r[2] - r[0]} height={r[3] - r[1]} fill="none" className="stroke-blue-500" strokeWidth={1.5} strokeDasharray="6 4" vectorEffect="non-scaling-stroke" />
+                              {hs.map(([h, x, y, cur]) => (
+                                <rect key={h} data-handle={h} data-boxfor={id} className="pointer-events-auto fill-white stroke-blue-500" style={{ cursor: cur }} x={x - k / 2} y={y - k / 2} width={k} height={k} strokeWidth={1.5} vectorEffect="non-scaling-stroke"
+                                  onPointerDown={(e) => startBoxDrag(e, id, h, r)} {...ev} />
+                              ))}
+                            </g>
+                          );
+                        })()}
                       </svg>
                     );
                   })()}
@@ -1175,7 +1340,7 @@ const setErased = (page: string, image: string) => {
           {rightOpen && (
             <Panel defaultSize="20%" minSize="14%" className="flex flex-col border-l bg-background">
               <div className="min-h-0 flex-1 overflow-y-auto">
-                <Text contents={contents} fonts={fontChoices} selected={selected} onSelect={pick} onSelectAll={setSelected} onEditMany={editMany} onEdit={editContent} onRemove={removeBox} onRestore={restoreBox} onCollapse={() => setRightOpen(false)} />
+                <Text contents={contents} fonts={langFontChoices} fontSample={langSet?.sample} selected={selected} onSelect={pick} onSelectAll={setSelected} onEditMany={editMany} onEdit={editContent} onRemove={removeBox} onRestore={restoreBox} onAdvancedErase={advancedErase} onWarp={openWarp} onEditChar={editChar} current={frames} onCollapse={() => setRightOpen(false)} />
               </div>
               {/* 오른쪽 아래: 설정 창 여는 버튼 */}
               <div className="shrink-0 border-t bg-muted/40 p-2">
@@ -1201,15 +1366,19 @@ const setErased = (page: string, image: string) => {
         )}
       </div>
 
+      {warpFor && <WarpDialog value={warpFor.value} count={warpFor.ids.length} onChange={changeWarp} onOk={() => setWarpFor(null)} onCancel={cancelWarp} />}
       <SettingsDialog
         open={settingsOpen}
         settings={settings}
-        fonts={fontChoices}
+        fonts={langFontChoices}
+        fontSample={langSet?.sample}
         font={font}
         onFont={set_font}
         sfxFonts={sfxFontChoices}
         sfxFont={sfxFont}
         onSfxFont={setSfxFont}
+        autoFonts={langFonts}
+        autoDefaults={langSet ? { big: langSet.big, small: langSet.small } : undefined}
         onChange={setSettings}
         needKey={needKey}
         dirty={settingsDirty}

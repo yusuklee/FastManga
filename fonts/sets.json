@@ -1,0 +1,183 @@
+{
+ "languages": {
+  "Korean": "ko",
+  "Japanese": "ja",
+  "Chinese (Simplified)": "zh",
+  "Russian": "cyrillic",
+  "English": "en",
+  "German": "latin",
+  "Dutch": "latin",
+  "Spanish": "latin",
+  "Italian": "latin",
+  "French": "latin",
+  "Portuguese": "latin",
+  "Swedish": "latin",
+  "Norwegian": "latin",
+  "Danish": "latin",
+  "Finnish": "latin",
+  "Indonesian": "latin",
+  "Malay": "latin",
+  "Filipino": "latin"
+ },
+ "sets": {
+  "ko": {
+   "dialogue": "Malgun Gothic",
+   "big": "Mid Acacia C Bold",
+   "small": "Nanum Goding",
+   "sample": "가나다 만화 번역 ABC",
+   "fonts": [
+    "Bagel Fat One",
+    "Black And White Picture",
+    "Black Han Sans",
+    "Cute Font",
+    "Do Hyeon",
+    "Dokdo",
+    "Dongle",
+    "East Sea Dokdo",
+    "Gaegu",
+    "Gamja Flower",
+    "Gasoek One",
+    "Gothic A1",
+    "Gugi",
+    "Hi Melody",
+    "Jua",
+    "Kirang Haerang",
+    "Mid Acacia C Bold",
+    "Nanum Brush Script",
+    "Nanum Goding",
+    "NanumGothic",
+    "NanumMyeongjo",
+    "Nanum Pen",
+    "Noto Sans KR",
+    "Poor Story",
+    "Single Day",
+    "Song Myung",
+    "Stylish",
+    "Sunflower",
+    "Yeon Sung"
+   ]
+  },
+  "ja": {
+   "dialogue": "Shippori Antique",
+   "big": "Potta One",
+   "small": "Yusei Magic",
+   "sample": "あア漫画の翻訳 ドドド ABC",
+   "fonts": [
+    "Shippori Antique",
+    "Zen Antique",
+    "Zen Maru Gothic",
+    "Rampart One",
+    "Zen Kurenaido",
+    "Reggae One",
+    "Potta One",
+    "Dela Gothic One",
+    "Yusei Magic",
+    "RocknRoll One"
+   ]
+  },
+  "zh": {
+   "dialogue": "Noto Sans SC",
+   "big": "ZCOOL KuaiLe",
+   "small": "Ma Shan Zheng",
+   "sample": "漫画翻译 轰隆隆 ABC",
+   "fonts": [
+    "Noto Sans SC",
+    "ZCOOL KuaiLe",
+    "Long Cang",
+    "ZCOOL QingKe HuangYou",
+    "Ma Shan Zheng",
+    "Zhi Mang Xing"
+   ]
+  },
+  "latin": {
+   "dialogue": "Kalam",
+   "big": "Anton",
+   "small": "Anton",
+   "sample": "Manga translation ABC abc 123",
+   "fonts": [
+    "Kalam",
+    "Anton",
+    "Bangers",
+    "Comic Neue",
+    "Comic Relief",
+    "Balsamiq Sans",
+    "Patrick Hand",
+    "Indie Flower",
+    "Shadows Into Light",
+    "Gloria Hallelujah",
+    "Caveat",
+    "Luckiest Guy",
+    "Bowlby One",
+    "Chewy",
+    "Permanent Marker",
+    "Rubik Doodle Shadow"
+   ],
+   "alphabet": true,
+   "upper": true,
+   "skew": {
+    "Anton": -0.2
+   }
+  },
+  "cyrillic": {
+   "dialogue": "Comic Relief",
+   "big": "Fira Sans Extra Condensed",
+   "small": "Fira Sans Extra Condensed",
+   "sample": "Перевод манги БАБАХ ABC",
+   "fonts": [
+    "Comic Relief",
+    "Fira Sans Extra Condensed",
+    "Balsamiq Sans",
+    "Pangolin",
+    "Caveat",
+    "Bad Script",
+    "Neucha",
+    "Marck Script",
+    "Rampart One",
+    "Rubik Doodle Shadow",
+    "Rubik Mono One",
+    "Russo One",
+    "Seymour One",
+    "Reggae One",
+    "Dela Gothic One"
+   ],
+   "alphabet": true,
+   "upper": true,
+   "skew": {
+    "Fira Sans Extra Condensed": -0.2
+   }
+  },
+  "en": {
+   "dialogue": "Kalam",
+   "big": "Anton",
+   "small": "Anton",
+   "sample": "Manga translation ABC abc 123",
+   "fonts": [
+    "Kalam",
+    "Anton",
+    "Bangers",
+    "Comic Neue",
+    "Comic Relief",
+    "Balsamiq Sans",
+    "Patrick Hand",
+    "Indie Flower",
+    "Shadows Into Light",
+    "Gloria Hallelujah",
+    "Caveat",
+    "Luckiest Guy",
+    "Bowlby One",
+    "Chewy",
+    "Permanent Marker",
+    "Rubik Doodle Shadow"
+   ],
+   "alphabet": true,
+   "upper": true,
+   "skew": {
+    "Anton": -0.2
+   },
+   "prefer": {
+    "dialogue": "CC Wild Words",
+    "small": "CC Wild Words"
+   }
+  }
+ }
+}

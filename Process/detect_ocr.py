@@ -216,7 +216,8 @@ def ocr_boxes(image, boxes, ocr="hayai"):
             erase, mask = sam_mask.letter_mask(image, pos)   # 지우기도 SAM 2.1 마스크로
             letter = True                                    # 회전·크기도 이 마스크를 감싸는 가장 작은 직사각형으로 정한다 (11-19 결정: 탐지기가 잡은 상자도 사람이 그린 상자와 같게)
             color, stroke, stroke_w, glyph = sfx_colors(image, pos)
-            size = 0
+            from Process.sfx_style import letter_size
+            size = letter_size(mask, box_words.get(i_, word) if b.get("group") is not None else word)   # 글자 마스크의 넓이 ÷ 글자 수 (11-27). 마스크가 비면 0 → 아래에서 예전 방식
         else:              # 대사: RF-DETR 상자에서 색
             count = len("".join(word.split()))   # 글자 크기 (11-19 결정): 글자 상자 넓이 ÷ 글자 수 의 제곱근 (글자 하나가 차지하는 정사각형의 한 변). 글자가 없으면 예전 방식(글자 줄 굵기)
             size = round(((pos[2] - pos[0]) * (pos[3] - pos[1]) / count) ** 0.5) if count else 0

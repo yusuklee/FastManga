@@ -18,7 +18,9 @@ export const FontPicker = memo(function FontPicker({
   onChange,
   inline = false,
   title = "Render font",
+  sample = SAMPLE,
 }: {
+  sample?: string;   //목록에서 폰트마다 보여 주는 견본 글 (번역 언어에 맞춘 것)
   fonts: FontChoice[];   //기본 폰트 포함 전체 선택지
   value: FontChoice;
   onChange: (f: FontChoice) => void;
@@ -44,10 +46,10 @@ export const FontPicker = memo(function FontPicker({
       <style>{faceStyle}</style>
       <button
         type="button"
-        className={`rounded-lg border bg-background text-left transition-colors hover:bg-muted ${inline ? "h-8 w-full px-2.5 text-sm" : "h-7 min-w-36 px-2.5 text-xs"}`}
+        className={`truncate rounded-lg border bg-background text-left transition-colors hover:bg-muted ${inline ? "h-8 w-full px-2.5 text-sm" : "h-7 min-w-36 px-2.5 text-xs"}`}
         style={{ fontFamily: `"${value.family}", Malgun Gothic, sans-serif` }}
         onClick={() => setOpen(!open)}
-        title={title}
+        title={`${title}: ${value.family}`}
       >
         {value.family}
       </button>
@@ -64,7 +66,7 @@ export const FontPicker = memo(function FontPicker({
             >
               <div className="text-[10px] text-muted-foreground">{f.family}</div>
               <div className="text-lg leading-tight" style={{ fontFamily: `"${f.family}", Malgun Gothic, sans-serif` }}>
-                {SAMPLE}
+                {sample}
               </div>
             </div>
           ))}

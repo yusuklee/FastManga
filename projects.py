@@ -208,17 +208,18 @@ def put_state(name: str, body: dict):
     return {"ok": True}
 
 
-#인페인팅 결과 저장: 본문이 PNG 바이트
+#인페인팅 결과 저장: 본문이 PNG 바이트 (임시 파일에 쓰고 바꿔치기)
 @router.put("/{name}/erased/{file}")
 async def put_erased(name: str, file: str, request: Request):
     d = project_dir(name)
     data = await request.body()
-    if not data.startswith(b"\x89PNG"):
+    if not data[1:4] == b"PNG":  # PNG 서명
         raise HTTPException(400, "expected PNG")
     with project_lock(name):
         meta = load_meta(d)
         if not any(p["file"] == file for p in meta["pages"]):
             raise HTTPException(404, "page not in project")
+        os.makedirs(os.path.join(d, "erased"), exist_ok=True)
         path = os.path.join(d, "erased", file + ".png")
         with open(path + ".tmp", "wb") as f:
             f.write(data)
@@ -240,7 +241,7 @@ def delete_erased(name: str, file: str):
             os.remove(path)
         if file in meta.get("erased", []):
             meta["erased"].remove(file)
-            save_meta(d, meta)
+        save_meta(d, meta)
     return {"ok": True}
 
 
