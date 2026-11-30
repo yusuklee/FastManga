@@ -4,6 +4,10 @@
 <a href="https://github.com/yusuklee/FastManga/releases/latest/download/Install-FastManga.exe"><img alt="Download" src="https://img.shields.io/github/v/release/yusuklee/FastManga?style=for-the-badge&label=Download&color=f2760a"></a>
 </p>
 
+<p align="center">
+English | <a href="docs/README_ko.md">한국어</a> | <a href="docs/README_zh-CN.md">简体中文</a> | <a href="docs/README_ja.md">日本語</a>
+</p>
+
 ---
 
  Detection, OCR and inpainting run locally on your GPU. Translation uses Gemini, Claude, ChatGPT or a local model with your own API key.
@@ -21,7 +25,7 @@ Packages, models and your projects stay inside the app folder (`%LOCALAPPDATA%\P
 > Works on any Windows 10/11 PC. With an NVIDIA GPU (driver 570 or newer, no CUDA toolkit needed) a page takes about a second. Without one it falls back to the CPU and is much slower.
 
 ## Manual
-[사용 설명서](MANUAL.md)
+[Manual](MANUAL.md)
 
 ## Examples
 

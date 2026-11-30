@@ -5,6 +5,18 @@ import { OutlinePicker } from "./outlinepicker";
 
 const PAGE_FONT: FontChoice = { family: "Page font" }; //상자 폰트 안 정함 = 설정의 폰트
 
+//Direction (11-29): 쓰는 방향을 지금 그려진 것의 반대로(dir), 글자 크기는 정하지 않고(size 지움) 자리에 들어가게 맞춘다.
+//효과음·말풍선 밖 대사는 자리(파란 테두리)를 같은 가운데에서 90도 돌린다 (가로·세로 길이를 바꿈). 말풍선 안 대사는 자리 그대로
+//f = 지금 그려진 자리 (v = 세로쓰기, box = 글자를 맞춰 넣는 자리). → 상자에 넣을 값 (그려진 적이 없으면 null). TEXT 칸의 Direction 버튼과 단축키가 쓴다
+export function flipPatch(c: Content, f: { v?: boolean; box?: number[] } | undefined): Partial<Content> | null {
+  if (!f) return null;
+  const dir = f.v ? "h" as const : "v" as const, [mx, my] = c.move ?? [0, 0];
+  const b = c.box ? [c.box[0] + mx, c.box[1] + my, c.box[2] + mx, c.box[3] + my] : f.box;
+  if ((c.bubble && !c.sfx) || !b) return { dir, size: undefined };
+  const cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2, w = (b[2] - b[0]) / 2, h = (b[3] - b[1]) / 2;
+  return { dir, box: [cx - h, cy - w, cx + h, cy + w], move: undefined, size: undefined };
+}
+
 //오른쪽 글자 목록. 항목을 누르면 원문과 번역문 입력칸이 펼쳐진다
 export const Text = memo(function Text({
   contents,
@@ -45,16 +57,9 @@ export const Text = memo(function Text({
     const name = c.font ?? current?.get(c.id)?.font;
     return name ? fonts.find((f) => f.family === name) ?? { family: name } : PAGE_FONT;
   };
-  //Direction (11-29): 쓰는 방향을 지금 그려진 것의 반대로(dir), 글자 크기는 정하지 않고(size 지움) 자리에 들어가게 맞춘다.
-  //효과음·말풍선 밖 대사는 자리(파란 테두리)를 같은 가운데에서 90도 돌린다 (가로·세로 길이를 바꿈). 말풍선 안 대사는 자리 그대로
   const flip = (c: Content) => {
-    const f = current?.get(c.id);
-    if (!f) return;
-    const dir = f.v ? "h" as const : "v" as const, [mx, my] = c.move ?? [0, 0];
-    const b = c.box ? [c.box[0] + mx, c.box[1] + my, c.box[2] + mx, c.box[3] + my] : f.box;
-    if ((c.bubble && !c.sfx) || !b) return onEdit(c.id, { dir, size: undefined });
-    const cx = (b[0] + b[2]) / 2, cy = (b[1] + b[3]) / 2, w = (b[2] - b[0]) / 2, h = (b[3] - b[1]) / 2;
-    onEdit(c.id, { dir, box: [cx - h, cy - w, cx + h, cy + w], move: undefined, size: undefined });
+    const patch = flipPatch(c, current?.get(c.id));
+    if (patch) onEdit(c.id, patch);
   };
   //Size px 칸: 상자에 정한 크기, 없으면 지금 그려진 크기 (11-28)
   const shownSize = (c: Content) => c.size ?? (current?.get(c.id)?.size ? Math.round(current.get(c.id)!.size!) : "");

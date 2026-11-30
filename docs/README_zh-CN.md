@@ -1,0 +1,74 @@
+<h1 align="center">FastManga</h1>
+
+<p align="center">
+<a href="https://github.com/yusuklee/FastManga/releases/latest/download/Install-FastManga.exe"><img alt="Download" src="https://img.shields.io/github/v/release/yusuklee/FastManga?style=for-the-badge&label=Download&color=f2760a"></a>
+</p>
+
+<p align="center">
+<a href="../README.md">English</a> | <a href="README_ko.md">한국어</a> | 简体中文 | <a href="README_ja.md">日本語</a>
+</p>
+
+---
+
+文字检测、文字识别（OCR）和去字都在你电脑的显卡上本地运行。翻译使用你自己的 API 密钥，可选 Gemini、Claude、ChatGPT 或本地模型。
+
+## 安装
+
+2. 首次启动时会下载带 CUDA 的 PyTorch（约 3 GB，仅一次，来自同一个发布版本），并显示进度。第一次点击 **PROCESS** 时会下载检测和 OCR 模型（约 0.8 GB）。
+3. 打开 **Settings**，粘贴你的 API 密钥（[Gemini](https://aistudio.google.com/apikey)、[Claude](https://platform.claude.com/settings/keys) 或 OpenAI）。
+
+有新版本发布时，启动界面会出现 **Update now** 提示条。点击后会下载新的安装程序，原地安装并重新启动。依赖包、模型和项目都会保留。
+
+依赖包、模型和你的项目都保存在应用文件夹（`%LOCALAPPDATA%\Programs\FastManga`）中。卸载请在 Windows 设置 → 应用 中进行，卸载时会询问是否同时删除项目。
+
+> [!NOTE]
+> 任何 Windows 10/11 电脑都可以使用。如果有 NVIDIA 显卡（驱动 570 或更新，无需安装 CUDA 工具包），每页大约只需一秒。没有的话会改用 CPU，速度会慢很多。
+
+## 使用说明
+[使用说明](MANUAL_zh-CN.md)
+
+## 示例
+
+日语 → 韩语，使用 FastManga 翻译。
+
+<table>
+<tr><th>原图</th><th>翻译后</th></tr>
+<tr><td><img src="../demo/bluearchive_original.webp" alt="Blue Archive original"></td><td><img src="../demo/bluearchive_translated.png" alt="Blue Archive translated"></td></tr>
+<tr><td><img src="../demo/mha_original.png" alt="My Hero Academia original"></td><td><img src="../demo/mha_translated.png" alt="My Hero Academia translated"></td></tr>
+<tr><td><img src="../demo/spyfamily_original.png" alt="SPY×FAMILY original"></td><td><img src="../demo/spyfamily_translated.png" alt="SPY×FAMILY translated"></td></tr>
+</table>
+
+## 工作流程
+
+| 步骤 | 内容 | 模型 |
+|---|---|---|
+| Detect | 查找文字、对话气泡和拟声词 | RF-DETR |
+| OCR | 识别每个文本框中的文字 | HAYAI OCR（可选 PaddleOCR-VL） |
+| Translate | 把页面文字发送给你选择的 LLM（默认日语 → 韩语，支持 38 种语言） | Gemini / Claude / ChatGPT / 本地 |
+| Erase | 去除原文 | LaMa |
+| Render | 用你选择的字体把译文排进气泡；拟声词会以相近的样式重新绘制 | –（拟声词使用自有模型） |
+| Export | 把完成的页面保存到文件夹 | – |
+
+## 模型
+
+- 检测：[Koharu Layout RF-DETR Seg 2XL](https://huggingface.co/mayocream/koharu-layout-rfdetr-seg-2xl-1152)
+- OCR：[HAYAI OCR v2.5](https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2.5-nova)，可选 [PaddleOCR-VL](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.6-GGUF)
+- 文字蒙版：[comic-text-detector](https://github.com/dmMaze/comic-text-detector)
+- 去字：[LaMa (anime-manga-big-lama)](https://github.com/advimman/lama)
+- 翻译：Gemini flash 系列、Claude（Sonnet / Haiku / Opus）、ChatGPT，或通过 llama.cpp 运行的本地 GGUF 模型
+
+## 开发环境
+
+需要 Python 3.13 和 Node.js。
+
+```
+pip install -r requirements.txt -r requirements-models.txt
+cd frontend && npm install && npm run build && cd ..
+python -m fastapi dev backend.py     # API 服务（前端：cd frontend && npm run dev）
+python build/build.py 0.2.0          # 便携版 zip + Setup.exe（需要 Inno Setup）
+```
+
+## 致谢
+
+  - 文字蒙版与版面方案：Koharu
+  - 检测 / OCR / 去字模型：见上方链接

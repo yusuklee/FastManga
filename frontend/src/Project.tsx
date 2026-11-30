@@ -1,7 +1,10 @@
 import { Group, Panel, Separator } from "react-resizable-panels";
 import { Button } from "@/components/ui/button";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Text } from "./components/editor/text";
+import { Text, flipPatch } from "./components/editor/text";
+import { Guide, HelpButton, ShortcutHelp, type GuideId } from "./components/editor/guide";
+import { actionOf, comboOf } from "./components/editor/shortcuts";
+import { translator } from "./components/editor/i18n";
 import { SettingsDialog, DEFAULT_SETTINGS, PAGES_PER_CALL, loadKey, loadSettings, saveSettings, fetchSaved, postSaved, translateTarget, PROVIDERS, LOCAL_MODELS, type AppSettings, type SavedSettings } from "./components/editor/settings";
 import { SplitButton } from "./components/editor/splitbutton";
 import { ProcessDialog, type DetectWhat } from "./components/editor/processdialog";
@@ -213,31 +216,6 @@ export function Project({
     if (document.fullscreenElement) document.exitFullscreen();
     else scrollRef.current?.requestFullscreen();
   };
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
-      if (e.key === "ArrowUp" || e.key === "ArrowDown") {
-        e.preventDefault();
-        scrollRef.current?.scrollBy({ top: e.key === "ArrowDown" ? 160 : -160, behavior: "smooth" });
-        return;
-      }
-      if (e.key === "f" || e.key === "F") {
-        if (e.ctrlKey || e.metaKey || e.altKey) return; //Ctrl+F(찾기) 같은 건 건드리지 않음
-        e.preventDefault();
-        toggleFullscreen();
-        return;
-      }
-      const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
-      if (!step || !selectedPage) return;
-      const i = pages.indexOf(selectedPage) + step;
-      if (i < 0 || i >= pages.length) return;
-      e.preventDefault();
-      clickPage(pages[i], false, false);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [pages, selectedPage]);
   //처음 열 때(또는 페이지 목록이 바뀌었을 때) 현재 페이지가 목록에 없으면 1페이지를 선택
   useEffect(() => {
     if (pages.length && (!selectedPage || !pages.includes(selectedPage))) {
@@ -1125,6 +1103,63 @@ const setErased = (page: string, image: string) => {
   const viewLabel: Record<View, string> = { original: "Original", inpainted: "Erased", rendered: "Translated" };
   const isError = progress.startsWith("Error");
 
+  //설명창 (11-30, guide.tsx): 처음 한 번씩만 띄운다. 본 것은 settings.seen 에 적어 파일(settings.json)에도 바로 남긴다 (다른 설정은 그대로 둔다)
+  const [guide, setGuide] = useState<GuideId | null>(null);
+  const [keysHelp, setKeysHelp] = useState(false);
+  const seen = settings.seen ?? [];
+  const closeGuide = () => {
+    const id = guide;
+    if (!id) return;
+    const next = [...new Set([...seen, id])];
+    if (next.length !== seen.length) {
+      setSettings((s) => ({ ...s, seen: next }));
+      if (savedText) { const file = { ...JSON.parse(savedText), seen: next }; postSaved(file).then(() => setSavedText(JSON.stringify(file))).catch(() => {}); }
+    }
+    setGuide(id === "canvas" && !next.includes("text") ? "text" : null);   //번역된 글자 설명 다음은 TEXT 칸 설명
+  };
+  const settingsLoaded = savedText !== null;   //설정 파일을 읽은 뒤에야 무엇을 봤는지 안다
+  const hasFrames = frames.size > 0;
+  useEffect(() => {
+    if (!settingsLoaded || guide) return;
+    if (settingsOpen) { const g = needKey ? "key" : "settings"; if (!seen.includes(g)) setGuide(g); return; }   //SETTINGS 를 눌렀다 / API 키가 필요해 설정 창이 떴다
+    if (!seen.includes("start")) return setGuide("start");   //프로젝트에 처음 들어왔다
+    if (addingBox) { if (!seen.includes("add")) setGuide("add"); return; }   //＋ 버튼을 처음 눌렀다
+    if (shownView === "rendered" && hasFrames && !seen.includes("canvas")) setGuide("canvas");   //번역된 화면이 처음 보인다
+  }, [settingsLoaded, guide, settingsOpen, needKey, addingBox, shownView, hasFrames]);
+
+  //단축키 (11-30, shortcuts.ts): 키는 설정의 Shortcuts 탭에서 바꾼다. 입력칸·설정 창·PROCESS 창에서는 안 듣는다
+  const keyActions: Record<string, () => void> = {
+    prevPage: () => { const i = pages.indexOf(selectedPage!) - 1; if (selectedPage && i >= 0) clickPage(pages[i], false, false); },
+    nextPage: () => { const i = pages.indexOf(selectedPage!) + 1; if (selectedPage && i < pages.length) clickPage(pages[i], false, false); },
+    scrollUp: () => scrollRef.current?.scrollBy({ top: -160, behavior: "smooth" }),
+    scrollDown: () => scrollRef.current?.scrollBy({ top: 160, behavior: "smooth" }),
+    fullscreen: toggleFullscreen,
+    viewOriginal: () => setView("original"),
+    viewErased: () => setView("inpainted"),
+    viewTranslated: () => setView("rendered"),
+    selectAll: () => setSelected(contents.filter((c) => c.translated).map((c) => c.id)),
+    direction: () => contents.filter((c) => selected.includes(c.id)).forEach((c) => { const p = flipPatch(c, frames.get(c.id)); if (p) editContent(c.id, p); }),
+    unmove: () => editMany(selected, { move: undefined, box: undefined, rotate_set: undefined }),
+    process: () => setProcessDialog(targetPages),
+    export: () => void run(handle_export),
+    help: () => setKeysHelp(true),
+  };
+  const keyRef = useRef(keyActions);
+  keyRef.current = keyActions;
+  const keysOff = settingsOpen || processDialog !== null;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (keysOff || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      const combo = comboOf(e), act = combo ? actionOf(settings.keys, combo) : undefined;
+      if (!act) return;
+      e.preventDefault();
+      keyRef.current[act]?.();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [settings.keys, keysOff]);
+
   return (
     <div className="flex h-screen flex-col bg-muted/60 text-foreground">
       {/* 상단 바: 프로젝트 이름, 보기 모드, 작업 버튼 */}
@@ -1181,6 +1216,7 @@ const setErased = (page: string, image: string) => {
           />
           <Button variant="secondary" size="sm" onClick={() => setProcessDialog(pages)}>PROCESS ALL</Button>
           <Button variant="outline" size="sm" onClick={() => run(handle_export)}>EXPORT</Button>
+          <HelpButton ui={settings.ui} t={translator(settings.ui)} onGuide={setGuide} onShortcuts={() => setKeysHelp(true)} />
         </div>
       </header>
       <div className="flex min-h-0 flex-1">
@@ -1412,6 +1448,8 @@ const setErased = (page: string, image: string) => {
       />
 
       <Toasts items={toasts} onClose={closeToast} />
+      {guide && <Guide id={guide} ui={settings.ui} onClose={closeGuide} />}
+      {keysHelp && <ShortcutHelp keys={settings.keys} ui={settings.ui} t={translator(settings.ui)} onClose={() => setKeysHelp(false)} />}
 
       <ProcessDialog
         open={processDialog !== null}

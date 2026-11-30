@@ -1,20 +1,38 @@
-//설정 창 글의 번역. 영어 문장이 열쇠이고 값은 [한국어, 중국어]. 여기 없는 문장은 영어 그대로 나온다
-export type UiLang = "en" | "ko" | "zh";
+//설정 창 글의 번역. 영어 문장이 열쇠이고 값은 [한국어, 중국어], 일본어는 아래 JA. 여기 없는 문장은 영어 그대로 나온다
+export type UiLang = "en" | "ko" | "zh" | "ja";
 export const UI_LANGS: { id: UiLang; label: string }[] = [
-  { id: "ko", label: "한국어" },
   { id: "en", label: "English" },
+  { id: "ko", label: "한국어" },
   { id: "zh", label: "中文" },
+  { id: "ja", label: "日本語" },
 ];
-//처음 켰을 때의 화면 언어: 윈도우 언어를 따른다
-export const defaultUi = (): UiLang => {
-  const l = navigator.language.toLowerCase();
-  return l.startsWith("ko") ? "ko" : l.startsWith("zh") ? "zh" : "en";
-};
+//처음 켰을 때의 화면 언어: 영어 (11-30). 설정 창에서 바꾼다
+export const defaultUi = (): UiLang => "en";
 
 const TEXT: Record<string, [ko: string, zh: string]> = {
   "SETTINGS": ["설정", "设置"],
   "Language": ["언어", "语言"],
   "Models": ["모델", "模型"],
+  "Shortcuts": ["단축키", "快捷键"],
+  "Click a key, then press the new key. Esc cancels.": ["키 칸을 누른 뒤 새 키를 누르세요. Esc 는 그만두기.", "点击按键后按下新的按键。Esc 取消。"],
+  "Reset": ["기본값", "重置"],
+  "Already used": ["이미 쓰는 키", "已被占用"],
+  "Press a key...": ["키를 누르세요...", "请按键..."],
+  "Pages": ["쪽", "页面"],
+  "View": ["보기", "视图"],
+  "Text": ["글자", "文字"],
+  "Run": ["실행", "运行"],
+  "Help": ["도움말", "帮助"],
+  "Previous page": ["이전 쪽", "上一页"],
+  "Next page": ["다음 쪽", "下一页"],
+  "Scroll up": ["위로 올리기", "向上滚动"],
+  "Scroll down": ["아래로 내리기", "向下滚动"],
+  "Fullscreen": ["전체 화면", "全屏"],
+  "Show Original": ["Original 보기", "显示 Original"],
+  "Show Erased": ["Erased 보기", "显示 Erased"],
+  "Show Translated": ["Translated 보기", "显示 Translated"],
+  "Select all text": ["모든 글자 고르기", "选择全部文字"],
+  "Shortcut help": ["단축키 표", "快捷键列表"],
   "Esc to close": ["Esc 로 닫기", "按 Esc 关闭"],
   "Close": ["닫기", "关闭"],
   "OK": ["확인", "确定"],
@@ -81,9 +99,85 @@ const TEXT: Record<string, [ko: string, zh: string]> = {
   ],
 };
 
+//일본어 (11-30)
+const JA: Record<string, string> = {
+  "SETTINGS": "設定",
+  "Language": "言語",
+  "Models": "モデル",
+  "Shortcuts": "ショートカット",
+  "Click a key, then press the new key. Esc cancels.": "キーの欄をクリックしてから、新しいキーを押してください。Esc でキャンセル。",
+  "Reset": "初期値に戻す",
+  "Already used": "すでに使われています",
+  "Press a key...": "キーを押してください...",
+  "Pages": "ページ",
+  "View": "表示",
+  "Text": "テキスト",
+  "Run": "実行",
+  "Help": "ヘルプ",
+  "Previous page": "前のページ",
+  "Next page": "次のページ",
+  "Scroll up": "上にスクロール",
+  "Scroll down": "下にスクロール",
+  "Fullscreen": "全画面",
+  "Show Original": "Original を表示",
+  "Show Erased": "Erased を表示",
+  "Show Translated": "Translated を表示",
+  "Select all text": "すべてのテキストを選択",
+  "Shortcut help": "ショートカット一覧",
+  "Esc to close": "Esc で閉じる",
+  "Close": "閉じる",
+  "OK": "OK",
+  "Save the changed settings?": "変更した設定を保存しますか？",
+  "Yes": "はい",
+  "No": "いいえ",
+  "Interface language": "表示言語",
+  "Language of this settings window.": "この設定画面で使う言語です。",
+  "Translation direction": "翻訳の方向",
+  "Source": "原文",
+  "Target": "訳文",
+  "Swap": "入れ替え",
+  "Font": "フォント",
+  "Fonts used to draw the translated text. Dialogue and sound effects are set separately.": "訳文の描画に使うフォントです。セリフと効果音は別々に設定します。",
+  "Dialogue": "セリフ",
+  "Sound effects": "効果音",
+  "Choose a font": "フォントを選ぶ",
+  "OCR model": "OCR モデル",
+  "Translation model": "翻訳モデル",
+  "Inpainting model": "文字消しモデル",
+  "Big text": "大きい文字",
+  "Small text": "小さい文字",
+  "Auto draws large sound effects (letters 5% of the page width or more) with the big text font and the rest with the small text font.": "Auto は、大きい効果音（文字の大きさがページ幅の 5% 以上）を大きい文字用フォントで、それ以外を小さい文字用フォントで描きます。",
+  "FLUX.3 Klein erases text over artwork more cleanly, but takes about 10 seconds per piece and needs about 9 GB of GPU memory. It downloads about 8 GB the first time.": "FLUX.3 Klein は絵の上の文字をよりきれいに消しますが、1 か所あたり約 10 秒かかり、GPU メモリが約 9 GB 必要です。初回に約 8 GB をダウンロードします。",
+  "Provider": "プロバイダー",
+  "Model": "モデル",
+  "Main model": "メインモデル",
+  "Sub model": "サブモデル",
+  "Base URL": "ベース URL",
+  "API key": "API キー",
+  "Effort": "思考レベル",
+  "low": "低",
+  "medium": "中",
+  "high": "高",
+  "API calls": "API 呼び出し回数",
+  "auto": "自動",
+  "custom": "カスタム",
+  "optional": "任意",
+  "Hide": "隠す",
+  "Show": "表示",
+  "Runs on this PC's GPU with llama.cpp. The model is downloaded the first time you translate (several GB) and kept in the app folder.": "この PC の GPU 上で llama.cpp により動作します。モデルは初めて翻訳するときにダウンロードされ（数 GB）、アプリのフォルダーに保存されます。",
+  "Any OpenAI-compatible /chat/completions API: a server on this PC (Ollama, LM Studio, llama.cpp) or a cloud API. Leave the key empty if not needed.": "OpenAI 互換の /chat/completions API であれば何でも使えます。この PC 上のサーバー（Ollama、LM Studio、llama.cpp）やクラウド API に対応します。キーが不要な場合は空欄にしてください。",
+  "The main model is tried first on every request. If it fails (limit reached or overloaded), that request uses the sub model.": "リクエストごとにまずメインモデルを使います。失敗した場合（上限到達や過負荷）は、そのリクエストだけサブモデルを使います。",
+  "How much the model thinks before answering. Higher is slower and costs more output tokens.": "モデルが回答前にどれだけ考えるかです。高いほど遅くなり、出力トークンも多く消費します。",
+  "{name} API key is required. Enter it above to translate.": "{name} の API キーが必要です。上に入力すると翻訳できます。",
+  "Stored only in this browser, sent to your local backend.": "このブラウザーにのみ保存され、この PC のバックエンドにだけ送られます。",
+  " Empty = server default key.": " 空欄の場合はサーバーの既定キーを使います。",
+  " Get one at ": " キーの取得先: ",
+  "How many API calls PROCESS ALL uses. 1 = send all text in one call, 2 = split it into two calls. auto = 1 call per {n} pages.": "PROCESS ALL が使う API 呼び出し回数です。1 = すべてのテキストを 1 回で送信、2 = 2 回に分けて送信。自動 = {n} ページごとに 1 回。",
+};
+
 //t("문장", { 이름: 값 }): 고른 언어의 문장을 돌려주고 {이름} 자리를 값으로 채운다
 export const translator = (ui: UiLang) => (s: string, vars: Record<string, string | number> = {}) =>
-  Object.entries(vars).reduce((out, [k, v]) => out.split(`{${k}}`).join(String(v)), ui === "en" ? s : TEXT[s]?.[ui === "ko" ? 0 : 1] ?? s);
+  Object.entries(vars).reduce((out, [k, v]) => out.split(`{${k}}`).join(String(v)), ui === "en" ? s : (ui === "ja" ? JA[s] : TEXT[s]?.[ui === "ko" ? 0 : 1]) ?? s);
 
 //번역 언어 이름(값은 Gemini 에 넘기는 영어 이름)을 화면 언어로 보여 준다. 브라우저가 아는 이름을 쓴다
 const CODES: Record<string, string> = {

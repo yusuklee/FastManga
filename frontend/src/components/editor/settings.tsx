@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { API } from "@/api";
 import { FontPicker } from "./fontpicker";
 import { UI_LANGS, defaultUi, langName, translator, type UiLang } from "./i18n";
+import { SHORTCUTS, comboOf, keyOf, showKey } from "./shortcuts";
 import type { FontChoice } from "../../Project";
 
 //설정 창 (오른쪽 아래 ⚙ SETTINGS 버튼으로 연다). 코하루처럼 왼쪽에 영역 탭, 오른쪽에 그 영역의 설정
@@ -19,6 +20,8 @@ export type AppSettings = {
   source: Lang; target: Lang; calls: "auto" | number; ocr: OcrModel; inpaint: InpaintModel; ui: UiLang; sfxBig: string; sfxSmall: string;   //sfxBig·sfxSmall: 효과음 Auto 의 큰 글씨·작은 글씨 폰트 (비면 언어 기본값)   //ui: 설정 창의 화면 언어
   provider: Provider; model: string; model2: string; gptModel: string; claudeModel: string; claudeEffort: Effort; openaiUrl: string; openaiModel: string; localModel: string;
   apiKey: string; gptKey: string; claudeKey: string; openaiKey: string;
+  seen: string[];   //이미 본 설명창 (guide.tsx 의 GuideId, 11-30). 한 번 본 것은 다시 안 띄운다
+  keys: Record<string, string>;   //사용자가 바꾼 단축키 { 동작 id: 키 } (shortcuts.ts, 11-30). 없는 동작은 기본 키
 };
 
 export const PROVIDERS: Record<Provider, { label: string; url: string; models: string[]; keyUrl: string }> = {
@@ -52,6 +55,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   source: "Japanese", target: "Korean", calls: "auto", ocr: "hayai", inpaint: "lama", ui: defaultUi(), sfxBig: "", sfxSmall: "",
   provider: "gemini", model: "gemini-3.5-flash-lite", model2: "gemini-3.6-flash", gptModel: "gpt-6-luna", claudeModel: "claude-sonnet-5-5", claudeEffort: "medium", openaiUrl: "", openaiModel: "", localModel: "gemma4-12b-it",
   apiKey: "", gptKey: "", claudeKey: "", openaiKey: "",
+  seen: [], keys: {},
 };
 
 export const translateTarget = (s: AppSettings): { model: string; model2?: string; baseUrl?: string; local?: boolean; provider?: "claude"; effort?: Effort; headers: Record<string, string> } => {
@@ -116,11 +120,57 @@ const LANGS: Lang[] = [
   "Vietnamese", "Thai", "Indonesian", "Malay", "Filipino", "Burmese", "Khmer", "Mongolian",
 ];
 
-type Tab = "language" | "models";
+type Tab = "language" | "models" | "shortcuts";
 const TABS: { id: Tab; label: string }[] = [   //label 은 영어 (그릴 때 화면 언어로 바꾼다)
   { id: "language", label: "Language" },
   { id: "models", label: "Models" },
+  { id: "shortcuts", label: "Shortcuts" },
 ];
+
+//Shortcuts 탭 (11-30): 동작마다 지금 키. 키 칸을 누른 뒤 새 키를 누르면 바뀐다 (Esc = 그만두기). 다른 동작이 쓰는 키면 안 바꾸고 알려 준다
+function ShortcutSettings({ keys, onChange, t }: { keys: Record<string, string>; onChange: (k: Record<string, string>) => void; t: (s: string) => string }) {
+  const [rec, setRec] = useState<string | null>(null);   //새 키를 기다리는 동작
+  const [clash, setClash] = useState("");
+  useEffect(() => {
+    if (!rec) return;
+    const onKey = (e: KeyboardEvent) => {   //설정 창의 Esc(닫기)보다 먼저 잡는다
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (e.key === "Escape") { setClash(""); return setRec(null); }
+      const combo = comboOf(e);
+      if (!combo) return;
+      const other = SHORTCUTS.find((x) => x.id !== rec && keyOf(keys, x.id) === combo);
+      if (other) return setClash(`${showKey(combo)} = ${t(other.label)}`);
+      setClash("");
+      onChange({ ...keys, [rec]: combo });
+      setRec(null);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [rec, keys]);
+  const groups = [...new Set(SHORTCUTS.map((x) => x.group))];
+  return (
+    <div data-shortcuts className="py-3">
+      <div className="mb-2 flex items-center justify-between">
+        <p className="text-[11px] text-muted-foreground">{t("Click a key, then press the new key. Esc cancels.")}</p>
+        <button type="button" data-keys-reset className="h-7 rounded-lg border px-2 text-xs hover:bg-muted disabled:opacity-40" disabled={!Object.keys(keys).length} onClick={() => { setRec(null); setClash(""); onChange({}); }}>{t("Reset")}</button>
+      </div>
+      {clash && <p className="mb-2 text-[11px] font-medium text-red-500">{t("Already used")}: {clash}</p>}
+      {groups.map((g) => (
+        <div key={g} className="mb-3">
+          <div className="mb-1 text-[11px] font-semibold tracking-wide text-muted-foreground">{t(g).toUpperCase()}</div>
+          {SHORTCUTS.filter((x) => x.group === g).map((x) => (
+            <div key={x.id} className="flex items-center justify-between py-1 text-sm">
+              <span>{t(x.label)}</span>
+              <button type="button" data-key={x.id} className={`h-7 min-w-24 rounded-md border px-2 text-xs ${rec === x.id ? "border-primary bg-accent" : keys[x.id] ? "border-primary/60 bg-background" : "bg-muted hover:bg-background"}`}
+                onClick={() => { setClash(""); setRec(rec === x.id ? null : x.id); }}>{rec === x.id ? t("Press a key...") : showKey(keyOf(keys, x.id))}</button>
+            </div>
+          ))}
+        </div>
+      ))}
+    </div>
+  );
+}
 
 const selectCls = "h-8 rounded-lg border bg-background px-2 text-sm outline-none hover:bg-muted focus:border-primary focus:ring-2 focus:ring-primary/20";
 
@@ -249,6 +299,7 @@ export const SettingsDialog = memo(function SettingsDialog({
             <button className="rounded px-1.5 text-muted-foreground hover:bg-muted" onClick={leave} title={t("Close")}>✕</button>
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto px-5">
+            {tab === "shortcuts" && <ShortcutSettings keys={settings.keys ?? {}} onChange={(keys) => set({ keys })} t={t} />}
             {tab === "language" && (
               <Section title={t("Interface language")} hint={t("Language of this settings window.")}>
                 <select className={`${selectCls} w-64`} value={settings.ui} onChange={(e) => set({ ui: e.target.value as UiLang })}>
