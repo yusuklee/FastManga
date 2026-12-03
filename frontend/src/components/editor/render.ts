@@ -142,6 +142,13 @@ function layout(ctx: CanvasRenderingContext2D, text: string, family: string, sta
 const maskRows = new Map<string, number[][]>();
 //Codex 가 그린 효과음 그림 (c.art.png, 12-02). 캔버스는 바로 그려야 해서 미리 풀어 둔다
 const arts = new Map<string, ImageBitmap>();
+//돌린 탐지 상자(pos_rot, 12-03)를 감싸는 똑바른 상자. 안 돌렸으면 pos 그대로
+export const rotBounds = (c: Content): number[] => {
+  if (!c.pos_rot) return c.pos;
+  const [x0, y0, x1, y1] = c.pos, cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, t = (c.pos_rot * Math.PI) / 180;
+  const hw = (Math.abs(Math.cos(t)) * (x1 - x0) + Math.abs(Math.sin(t)) * (y1 - y0)) / 2, hh = (Math.abs(Math.sin(t)) * (x1 - x0) + Math.abs(Math.cos(t)) * (y1 - y0)) / 2;
+  return [cx - hw, cy - hh, cx + hw, cy + hh];
+};
 export const artOf = (c: Content) => (c.art && c.art.text === c.translated ? arts.get(c.art.png) : undefined);   //번역문을 고치면 안 쓴다 (폰트로 그림)
 export async function loadMasks(contents: Content[]) {
   if (maskRows.size > 3000) maskRows.clear();
@@ -292,17 +299,18 @@ export function renderPage(
   const area = (b: number[]) => Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]);
   const inter = (a: number[], b: number[]) => Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])) * Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
   const shown = contents.filter((c) => c.translated && !c.hold);   //hold = Agent detect 로 채우고 아직 안 그린 상자
-  const drawn = shown.filter((c) => !shown.some((o) => o !== c && !o.user && area(o.pos) > area(c.pos) && inter(o.pos, c.pos) > 0.6 * area(c.pos)));
+  const drawn = shown.filter((c) => c.pos_rot || !shown.some((o) => o !== c && !o.user && !o.pos_rot && area(o.pos) > area(c.pos) && inter(o.pos, c.pos) > 0.6 * area(c.pos)));   //돌린 상자(12-03)는 겹쳐도 그린다
   for (const c of drawn) {
     //c.box: 사용자가 손잡이로 정한 글자 자리 (11-28). 있으면 말풍선 모양 대신 그 자리에 맞춰 줄을 나눈다 (자리를 넓히면 한 줄에 더 들어가고 말풍선 밖으로 나간다)
-    const [x1, y1, x2, y2] = c.box ? c.box : c.bubble ? bubbleArea(c, all) : widen(c.pos, all, canvas.width);
+    //돌린 탐지 상자 (12-03): 그 상자 안에 그 각도로 (넓히지 않는다)
+    const [x1, y1, x2, y2] = c.box ? c.box : c.pos_rot ? c.pos : c.bubble ? bubbleArea(c, all) : widen(c.pos, all, canvas.width);
     const w = Math.max(1, x2 - x1), h = Math.max(1, Math.floor(y2 - y1));
     const family = c.font ?? font.family;
     //크기를 직접 정했으면(c.size) 영역에 맞추지 않고 그 크기로 (넘쳐도 그대로)
     const rows = c.bubble && c.bubble_mask && c.bubble_area ? maskRows.get(c.bubble_mask) : undefined;
-    const shape = !c.bubble || c.box ? undefined : rows ? maskShape(rows, Math.round(x1 - c.bubble_area![0]), Math.round(y1 - c.bubble_area![1]), w, h) : bubbleShape(ctx, x1, y1, w, h);
+    const shape = !c.bubble || c.box || c.pos_rot ? undefined : rows ? maskShape(rows, Math.round(x1 - c.bubble_area![0]), Math.round(y1 - c.bubble_area![1]), w, h) : bubbleShape(ctx, x1, y1, w, h);
     //글은 원래 글자 상자의 세로 가운데를 기준으로 쌓는다 (말풍선 둘이 한 모양으로 잡혀도 제 말풍선 자리에. 말풍선 밖 줄은 폭이 0이라 안 쓴다)
-    const cy = c.box ? h / 2 : Math.min(h, Math.max(0, (c.pos[1] + c.pos[3]) / 2 - y1));
+    const cy = c.box || c.pos_rot ? h / 2 : Math.min(h, Math.max(0, (c.pos[1] + c.pos[3]) / 2 - y1));
     const vert = c.dir === "v";   //세로쓰기 (Direction, 11-29): 글자를 위에서 아래로 쌓고, 첫 줄이 오른쪽
     const { size, lines, centers } = c.size
       ? { size: c.size, lines: (ctx.font = fontSpec(c.size, family), vert ? wrap(ctx, c.translated!, () => h, (s) => vlen(s, c.size!)) : wrap(ctx, c.translated!, () => w)).lines, centers: undefined as number[] | undefined }
@@ -312,7 +320,7 @@ export function renderPage(
     const step = size * LINE_HEIGHT;
     //원본 줄이 기울어져 있으면(angle, 시계 방향 +) 상자 가운데를 축으로 돌려서 찍는다. 사용자가 끌어 옮겼으면(move) 그만큼 옮긴다
     const [mvx, mvy] = c.move ?? [0, 0];
-    const ox = x1 + w / 2 + (c.move?.[0] ?? 0), oy = y1 + cy + (c.move?.[1] ?? 0), rot = c.rotate_set ?? c.angle ?? 0;   //사용자가 돌렸으면 그 각도 (11-29)
+    const ox = x1 + w / 2 + (c.move?.[0] ?? 0), oy = y1 + cy + (c.move?.[1] ?? 0), rot = c.rotate_set ?? c.pos_rot ?? c.angle ?? 0;   //사용자가 돌렸으면 그 각도 (11-29). 돌린 탐지 상자는 그 각도 (12-03)
     ctx.save();
     ctx.translate(ox, oy);
     if (rot) ctx.rotate((rot * Math.PI) / 180);

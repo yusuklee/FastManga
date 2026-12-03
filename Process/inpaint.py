@@ -2,6 +2,7 @@ import base64, io
 import numpy as np
 import cv2
 from PIL import Image
+from Process import rotbox
 
 
 def square(r):
@@ -26,12 +27,22 @@ def box_masks(image, contents):
     W, H = image.size
     out = []
     for c in contents:
-        x1, y1, x2, y2 = map(int, c.get("mask_area") or c["pos"])
+        deg = rotbox.rot(c)   # 돌린 상자 (12-03): 마스크가 없으면 돌린 상자 안 전체, 넓힌 마스크도 돌린 상자 밖으로는 안 나가게 (옆 상자의 글자를 지우지 않게)
+        x1, y1, x2, y2 = map(int, c.get("mask_area") or (rotbox.bbox(c["pos"], deg, W, H) if deg else c["pos"]))
         r = int(np.clip(round(min(x2 - x1, y2 - y1) * FONT_RATIO), MIN_R, MAX_R))
         ex1, ey1, ex2, ey2 = max(0, x1 - r), max(0, y1 - r), min(W, x2 + r), min(H, y2 + r)
         page = np.zeros((H, W), np.uint8)
-        page[y1:y2, x1:x2] = decode(c["mask"]) if c.get("mask") else 1
-        out.append(((ex1, ey1, ex2, ey2), cv2.dilate(page[ey1:ey2, ex1:ex2], square(r)) > 0))
+        inside = rotbox.inside(c["pos"], deg, H, W) if deg else None
+        if c.get("mask"):
+            page[y1:y2, x1:x2] = decode(c["mask"])
+        elif deg:
+            page[inside] = 1
+        else:
+            page[y1:y2, x1:x2] = 1
+        m = cv2.dilate(page[ey1:ey2, ex1:ex2], square(r)) > 0
+        if deg:
+            m &= inside[ey1:ey2, ex1:ex2]
+        out.append(((ex1, ey1, ex2, ey2), m))
     return out
 
 
@@ -106,6 +117,25 @@ def box_crop(image, c):
     page = np.zeros((H, W), bool)
     page[ey1:ey2, ex1:ex2] = m
     return (x1, y1, x2, y2), page[y1:y2, x1:x2]
+
+
+#Codex 에 보낼 그림 · 마스크 · 가린 자리 (12-03). 돌린 상자는 상자 안을 똑바로 펴서 보낸다 → 화면이 받은 그림을 pos 자리에 pos_rot 만큼 돌려 얹는다
+#돌려주는 것: (그림, 마스크 또는 None, 가린 자리 또는 None, 놓을 자리 [x1, y1, x2, y2])
+def codex_crop(image, c, hide=None):
+    if not rotbox.rot(c):
+        (x1, y1, x2, y2), m = box_crop(image, c)
+        return image.crop((x1, y1, x2, y2)), m, None if hide is None else hide[y1:y2, x1:x2], [x1, y1, x2, y2]
+    W, H = image.size
+    pos, deg = c["pos"], rotbox.rot(c)
+    crop = Image.fromarray(rotbox.upright(np.array(image.convert("RGB")), pos, deg))
+    m = None
+    if c.get("mask"):
+        (ex1, ey1, ex2, ey2), em = box_masks(image, [c])[0]
+        page = np.zeros((H, W), np.uint8)
+        page[ey1:ey2, ex1:ex2] = em
+        m = rotbox.upright(page, pos, deg, nearest=True) > 0
+    hidden = None if hide is None else rotbox.upright(hide.astype(np.uint8), pos, deg, nearest=True) > 0
+    return crop, m, hidden, [round(v) for v in pos]
 
 
 #model: "lama" 또는 "flux" (FLUX.3 Klein, Process/flux.py). 흐름은 같고 조각을 지우는 모델만 다르다 (11-27). 지우기에는 Codex 를 안 쓴다 (12-03 사용자 결정)

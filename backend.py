@@ -220,7 +220,7 @@ CODEX_POOL = ThreadPoolExecutor(32)
 async def codex_letter_route(request: Request):
     from Process import codex_image, inpaint
     form = await request.form()
-    opts = json.loads(form.get("codex") or "{}")   # codex = {host, effort, image, quality} (12-03, codex_image.py opts)
+    opts = json.loads(form.get("codex") or "{}")   # codex = {host, effort, image, quality, note} (12-03, codex_image.py opts)
     censors = {int(f.filename.split(".")[0]): f for f in form.getlist("censor")}
     jobs = []   # (쪽 순번, 쪽 그림, 가린 자리, 상자)
     for k, (file, contents) in enumerate(zip(form.getlist("file"), form.getlist("contents"))):
@@ -230,9 +230,9 @@ async def codex_letter_route(request: Request):
 
     def one(job):
         _, page, hide, c = job
-        (x1, y1, x2, y2), m = inpaint.box_crop(page, c)   # 탐지 상자 그대로만 보낸다
-        im = codex_image.replace_box(page.crop((x1, y1, x2, y2)), c["translated"], m, c.get("word") or "", None if hide is None else hide[y1:y2, x1:x2], opts)
-        return {"png": codex_image.png_b64(im), "text": c["translated"], "box": [x1, y1, x2, y2]}
+        crop, m, hidden, box = inpaint.codex_crop(page, c, hide)   # 탐지 상자 그대로만 보낸다. 돌린 상자(pos_rot)는 똑바로 펴서 (12-03)
+        im = codex_image.replace_box(crop, c["translated"], m, c.get("word") or "", hidden, opts)
+        return {"png": codex_image.png_b64(im), "text": c["translated"], "box": box}
     loop = asyncio.get_running_loop()
     got = await asyncio.gather(*[loop.run_in_executor(CODEX_POOL, one, j) for j in jobs], return_exceptions=True)
     out = [{} for _ in form.getlist("file")]

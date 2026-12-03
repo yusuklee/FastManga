@@ -10,8 +10,8 @@ from Process.translate import cli_exe, cli_env, cli_work, CliError, NO_WINDOW
 VIEW_SIDE = 1568      # agents_tool.view_page 가 맞추는 긴 변과 같아야 한다
 SERVER = "fastmanga"
 MODELS = ("sonnet", "haiku", "opus", "fable")
-WRITES = ("add_boxes", "read_boxes", "set_translations", "set_words", "erase", "delete_boxes")   # 프로젝트를 고치는 도구: 끝나면 화면이 그 쪽을 다시 불러온다
-ERASES = ("erase", "delete_boxes")                                                   # 지운 그림까지 바뀌는 도구
+WRITES = ("add_boxes", "read_boxes", "set_translations", "set_words", "erase", "delete_boxes", "link_boxes", "rotate_boxes", "reset_page")   # 프로젝트를 고치는 도구: 끝나면 화면이 그 쪽을 다시 불러온다
+ERASES = ("erase", "delete_boxes", "reset_page")                                                   # 지운 그림까지 바뀌는 도구
 
 PAGE = {"type": "integer", "description": "Page number, starting at 1"}
 BOX = {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4}
@@ -25,14 +25,15 @@ def _tool(name, description, props, required=("page",)):
 TOOLS = [
     _tool("list_pages", "List the pages of the project: page number, how many text boxes it has, and whether its lettering has been erased.", {}, ()),
     _tool("get_page", "Get the text boxes of one page: id, pos [x0, y0, x1, y1], word (source text read by OCR), translated, sfx, "
-          "mask ('auto' = made by OCR, 'none' = no mask yet).", {"page": PAGE}),
+          "mask ('auto' = made by OCR, 'none' = no mask yet), for linked boxes group (group number) and order (reading order in the group), "
+          "and for rotated boxes rotate (degrees clockwise; pos is the box before rotation, turned around its centre).", {"page": PAGE}),
     _tool("view_page", "Look at a page. kind 'original' = the scan, 'erased' = the page after its lettering was erased, 'mask' = the scan with the boxes' text masks painted magenta. "
           "boxes=true draws the existing text boxes and their ids on the picture. crop=[x0, y0, x1, y1] (full-page pixels) zooms into a region.",
           {"page": PAGE, "kind": {"type": "string", "enum": ["original", "erased", "mask"]}, "boxes": {"type": "boolean"}, "crop": BOX}),
     _tool("add_boxes", "Add text boxes for lettering that has no box yet. Each box is [x0, y0, x1, y1] in full-page pixels, tight around one lettering group. "
           "Returns the new ids. The new boxes are not read yet: call read_boxes next.", {"page": PAGE, "boxes": {"type": "array", "items": BOX}}, ("page", "boxes")),
     _tool("read_boxes", "Run OCR on boxes (fills word and the erase mask). Without ids it reads every box that has not been read yet.", {"page": PAGE, "ids": IDS}),
-    _tool("set_translations", "Write translations into boxes.",
+    _tool("set_translations", "Write translations into boxes. New translations are not drawn until the user presses Render or PROCESS. For linked boxes, give the whole word's translation to the first box of the group (order 1): it is split over the group's boxes.",
           {"page": PAGE, "translations": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "integer"}, "text": {"type": "string"}}, "required": ["id", "text"]}}}, ("page", "translations")),
     _tool("set_words", "Correct the source text of boxes when OCR misread it. Write what the lettering in the picture really says. Translation, position and mask stay as they are.",
           {"page": PAGE, "words": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "integer"}, "text": {"type": "string"}}, "required": ["id", "text"]}}}, ("page", "words")),
@@ -40,6 +41,14 @@ TOOLS = [
           "model 'lama' = fast. 'flux' = slow, cleaner over artwork. Which one to try first is in your instructions.",
           {"page": PAGE, "ids": IDS, "model": {"type": "string", "enum": ["lama", "flux"]}}),
     _tool("delete_boxes", "Remove boxes. The area they erased goes back to the original picture.", {"page": PAGE, "ids": IDS}, ("page", "ids")),
+    _tool("link_boxes", "Link boxes that hold one word split apart (for example by a character drawn in between) so they are read and translated as one word. "
+          "ids = 2 or more box ids in reading order. Their source text, translation and mask are cleared: call read_boxes for them next.", {"page": PAGE, "ids": IDS}, ("page", "ids")),
+    _tool("rotate_boxes", "Move, resize or rotate text boxes so each fits its lettering tightly. For each box give angle in degrees "
+          "(clockwise, 0 = upright, the slant of the lettering) and optionally pos [x0, y0, x1, y1] = the new box before rotation (full-page pixels; to move or resize it), turned around its centre. "
+          "Reading, erasing and drawing then use only the inside of the rotated box. Source text, translation and mask are kept.",
+          {"page": PAGE, "boxes": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "integer"}, "angle": {"type": "number"}, "pos": BOX}, "required": ["id", "angle"]}}}, ("page", "boxes")),
+    _tool("reset_page", "Reset a page to the original image: removes all its text boxes and its erased picture (the reset button of the tool bar). Only when the user asks for it.",
+          {"page": PAGE}, ("page",)),
 ]
 
 SYSTEM = """You are the assistant inside FastManga, a manga translation app. The user is working on one project and talks to you in the app's CHAT panel.
@@ -56,11 +65,18 @@ What the user usually asks:
   (dark strokes, readable letters, an obvious smudge). Faint ghosts, slight tone differences and soft blur are fine: leave them and do not zoom in to hunt for them.
   Only for a box that is plainly bad: erase it with model {erase_first}. If it is still plainly bad after that, try {erase_rest}, one try each, in that order.
   Then stop and say what is left. If the box itself is in the wrong place (it does not cover the lettering), delete_boxes, add a better box, read_boxes and erase it once.
-- Find missed lettering: view_page with kind "original" and boxes=true. For dialogue, narration or sound-effect lettering that no box covers, call add_boxes,
-  then read_boxes, then erase those new ids with model "lama", then set_translations for them.
+- Find missed lettering: view_page with kind "original" and boxes=true. For dialogue, narration or sound-effect lettering that no box covers, call add_boxes.
+  Right after adding, check the new boxes: view_page kind "original" with boxes=true and crop around them. If a box does not tightly cover its lettering
+  (cut off, too big, off place, or the lettering is slanted), fix it with rotate_boxes (pos = the corrected box, angle = the slant of the lettering), then check once more.
+  Then read_boxes, then set_translations for them. Do not erase them: the user erases with Erase or PROCESS.
 - Agent detect (a message starting with "Agent detect"): the pictures of those boxes are attached; read the lettering from them yourself
   (only if a picture is missing: view_page kind "original" with crop = that box's pos). Write exactly what it says with set_words and its translation with set_translations.
   If a box has no lettering, say so and leave it. Do not add, delete, OCR (read_boxes) or erase boxes.
+- Text boxes can be rotated to fit the lettering: for slanted lettering, rotate_boxes its box to the slant of the lettering so it fits tightly
+  (angle = the slant, pos = a tight box before rotation). When you add a box for slanted lettering, rotate it right after add_boxes.
+- You do not draw (render) lettering. The user draws it with Render or PROCESS.
+- Link split lettering: when one word is split over separate boxes, link_boxes with their ids in reading order, then read_boxes for those ids,
+  then set_translations with the whole word's translation on the first box (order 1).
 "All pages" means: list_pages, then work page by page.
 
 Do only what was asked. Do not touch boxes that are fine. Never erase, delete or add boxes unless the user asked for it or the task above says so.
@@ -118,7 +134,13 @@ def _view(project, page, args):
         draw = ImageDraw.Draw(img)
         for c in (T.get_page(project, page) if args.get("boxes") else []):
             a, b, c2, e = ((c["pos"][0] - ox) * z, (c["pos"][1] - oy) * z, (c["pos"][2] - ox) * z, (c["pos"][3] - oy) * z)
-            draw.rectangle([a, b, c2, e], outline=(255, 0, 200), width=3)
+            if c.get("rotate"):   # 돌린 상자 (12-03): 돌린 모양 그대로. 번호는 그 모서리에
+                from Process import rotbox
+                pts = [((x - ox) * z, (y - oy) * z) for x, y in rotbox.corners(c["pos"], c["rotate"])]
+                draw.polygon(pts, outline=(255, 0, 200), width=3)
+                a, b = min(pts, key=lambda p: p[0] + p[1])
+            else:
+                draw.rectangle([a, b, c2, e], outline=(255, 0, 200), width=3)
             label = str(c["id"])
             tw = draw.textlength(label, font_size=22) + 8
             draw.rectangle([a, max(0, b - 26), a + tw, max(0, b - 26) + 26], fill=(255, 0, 200))
@@ -159,6 +181,12 @@ def _call(project, tool, args):
         return _text({"erased": T.erase(project, page, _ids(args), args.get("model") or "lama")})
     if tool == "delete_boxes":
         return _text({"deleted": T.delete_boxes(project, page, _ids(args) or [])})
+    if tool == "link_boxes":
+        return _text({"linked": T.link_boxes(project, page, _ids(args) or [])})
+    if tool == "rotate_boxes":
+        return _text({"rotated": T.rotate_boxes(project, page, [{**b, **({"pos": [v / s for v in b["pos"]]} if b.get("pos") else {})} for b in args["boxes"]])})
+    if tool == "reset_page":
+        return _text({"removed_boxes": T.reset_page(project, page)})
     raise ValueError(f"unknown tool {tool}")
 
 

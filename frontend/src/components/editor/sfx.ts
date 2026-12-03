@@ -2,7 +2,7 @@
 //예전 백엔드 Process/sfx_style.py 의 그리기를 그대로 옮겼다: 글자를 EM 크기로 하나씩 그려 쌓고(text_block) → 늘이기·기울이기·회전 → 상자에 맞춰 줄이고 테두리·글자색을 칠한다
 import type { CharStyle, Content } from "../../Project";
 import type { Warp } from "./warpdialog";
-import { artOf, contrast, type Frame } from "./render";
+import { artOf, contrast, rotBounds, type Frame } from "./render";
 
 //백엔드 /sfx_measure 가 잰 값. keep = 그릴 상자 (중복 상자·글자를 못 잰 상자는 false), color = 글자색, tilt = 회전(도, 반시계 +), stretch = 늘이기(세로/가로),
 //cap = 원본 글자 크기(px), rect = 글자 마스크를 감싸는 직사각형 [가운데 x, 가운데 y, 가로, 세로] (사람이 그린 상자만), area = 글자 넓이 (이은 상자의 폰트), k = 잴 때의 상자 (바뀌면 다시 잰다)
@@ -413,7 +413,7 @@ export function drawSfx(ctx: CanvasRenderingContext2D, contents: Content[], W: n
     const art = c.sfx ? artOf(c) : undefined;
     if (art) {   //Codex 가 그린 그림 (12-02): 놓을 자리(손잡이로 바꿨으면 그 자리)에 늘려 그리고, 사용자가 돌렸으면 돌린다
       const [x1, y1, x2, y2] = c.box ?? c.art!.box, [dx, dy] = c.move ?? [0, 0];
-      const w = x2 - x1, h = y2 - y1, cx = (x1 + x2) / 2 + dx, cy = (y1 + y2) / 2 + dy, ang = c.rotate_set ?? 0;
+      const w = x2 - x1, h = y2 - y1, cx = (x1 + x2) / 2 + dx, cy = (y1 + y2) / 2 + dy, ang = c.rotate_set ?? c.pos_rot ?? 0;   //돌린 탐지 상자는 편 그림을 받으니 그 각도로 (12-03)
       ctx.save();
       ctx.translate(cx, cy);
       if (ang) ctx.rotate((ang * Math.PI) / 180);
@@ -423,7 +423,7 @@ export function drawSfx(ctx: CanvasRenderingContext2D, contents: Content[], W: n
       continue;
     }
     if (!c.sfx || !(c.translated ?? "").trim() || !L?.keep) continue;
-    const [px1, py1, px2, py2] = c.pos.map(Math.trunc);
+    const [px1, py1, px2, py2] = rotBounds(c).map(Math.trunc);   //돌린 탐지 상자는 감싸는 상자 (12-03)
     let [bx1, by1, bx2, by2] = (c.mask_area ?? c.pos).map(Math.trunc);
     bx1 = Math.max(0, Math.min(bx1, px1)); by1 = Math.max(0, Math.min(by1, py1)); bx2 = Math.min(W, Math.max(bx2, px2)); by2 = Math.min(H, Math.max(by2, py2));
     if (bx2 - bx1 < 8 || by2 - by1 < 8) continue;
@@ -463,10 +463,11 @@ export function drawSfx(ctx: CanvasRenderingContext2D, contents: Content[], W: n
       }
     }
     //자리를 돌린 각도 (도, 시계 방향 +, 11-29): 사용자가 돌렸으면 그 각도, 아니면 원본에서 잰 기울기 (tilt 는 반시계 +). 가로로 바꿔 쓰는 알파벳은 0
-    const ang = c.rotate_set ?? (wide ? 0 : -(L.tilt ?? 0));
+    const ang = c.rotate_set ?? c.pos_rot ?? (wide ? 0 : -(L.tilt ?? 0));   //돌린 탐지 상자는 그 각도 (12-03)
     let q: number[] | null = null, at: number[] | undefined, reg: number[] = [];   //reg = 글자를 맞춰 넣은 자리 (화면의 파란 테두리, 11-29)
-    if (c.box) {   // 사용자가 손잡이로 정한 글자 자리: 그 자리 모양으로 줄을 다시 나누고 그 안에 맞춰 그린다 (자리 밖으로도 나갈 수 있다)
-      const [x1, y1, x2, y2] = c.box;
+    const spot = c.box ?? (c.pos_rot ? c.pos : undefined);   //돌린 탐지 상자(12-03)는 돌리기 전 상자 모양으로 줄을 나눠 그 각도로 그린다
+    if (spot) {   // 사용자가 손잡이로 정한 글자 자리: 그 자리 모양으로 줄을 다시 나누고 그 안에 맞춰 그린다 (자리 밖으로도 나갈 수 있다)
+      const [x1, y1, x2, y2] = spot;
       if (!st.line && !o.alphabet) {
         const bw = Math.max(8, x2 - x1), bh = Math.max(8, y2 - y1);
         //크기를 정했으면 (12-03, 손잡이로 자리를 바꾸면 그때 크기로 고정된다): 그 크기로 한 줄에 들어가는 만큼 쓰고, 안 들어가면 바로 다음 줄
@@ -477,7 +478,7 @@ export function drawSfx(ctx: CanvasRenderingContext2D, contents: Content[], W: n
       q = [x1 + dx, y1 + dy, x2 + dx, y2 + dy];
     }
     if (!st.line) [st.per, st.groups] = charPlan(c, lines, color, outline);
-    if (!c.box) {
+    if (!spot) {
       const r = rect ? rectRegion(rect).map((v, i) => (i % 2 ? (v - by1) / bh : (v - bx1) / bw)) : region;
       reg = [bx1 + r[0] * bw, by1 + r[1] * bh, bx1 + r[2] * bw, by1 + r[3] * bh];
       if (st.size || dx || dy || wide) {   // 크기를 정했거나 옮긴 글자, 가로로 넘치는 알파벳은 상자 밖으로 나갈 수 있다 (자리는 같은 가운데 + move)

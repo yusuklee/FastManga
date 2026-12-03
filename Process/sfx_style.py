@@ -185,13 +185,35 @@ def dedup(contents, textmask=None):
 #효과음 상자마다 원본에서 잰 값 (화면이 이 값으로 그린다). original·erased: PIL 페이지. contents: 페이지 상자 전부
 #→ {상자 id: {keep, color, tilt, stretch, cap, rect, area}}. keep = 그릴 상자 (중복 상자·글자를 못 잰 상자는 False)
 #color = 글자색 "#rrggbb", tilt = 회전(도, 반시계 +), stretch = 늘이기(세로/가로), cap = 원본 글자 크기(px), rect = 글자 마스크를 감싸는 직사각형 [가운데 x, 가운데 y, 가로, 세로] (페이지 좌표, 사람이 그린 상자만), area = 글자 넓이 (이은 상자의 폰트를 고를 때)
+#돌린 탐지 상자 (12-03): 감싸는 똑바른 상자로 재고, 글자 마스크는 돌린 상자 안만 쓴다
+def _flat(c, W, H):
+    from Process import rotbox
+    deg = rotbox.rot(c)
+    if not deg:
+        return c
+    d = {**c, "pos": list(rotbox.bbox(c["pos"], deg, W, H))}
+    if c.get("mask") and c.get("mask_area"):
+        import base64, io
+        from PIL import Image
+        x1, y1 = int(c["mask_area"][0]), int(c["mask_area"][1])
+        k = decode(c["mask"])
+        ins = rotbox.inside(c["pos"], deg, H, W)[y1:y1 + k.shape[0], x1:x1 + k.shape[1]]
+        k = k[:ins.shape[0], :ins.shape[1]] & ins
+        buf = io.BytesIO()
+        Image.fromarray((k * 255).astype(np.uint8)).save(buf, format="PNG")
+        d["mask"] = base64.b64encode(buf.getvalue()).decode()
+    return d
+
+
 def measure_page(original, erased, contents):
     page = original.convert("RGB")
     src = np.array(page)
     out = np.array(erased.convert("RGB"))
     H, W = out.shape[:2]
+    contents = [_flat(c, W, H) for c in contents]
     sfx = [c for c in contents if c.get("sfx") and (c.get("translated") or "").strip()]
-    kept = {c.get("id") for c in dedup(sfx, text_mask(original, erased))}
+    rot = {c.get("id") for c in sfx if c.get("pos_rot")}   # 돌린 상자(12-03)는 감싸는 상자끼리 겹쳐도 중복으로 빼지 않는다
+    kept = {c.get("id") for c in dedup([c for c in sfx if c.get("id") not in rot], text_mask(original, erased))} | rot
     page_key = hashlib.md5(src.tobytes()).digest()
     looks = {}
     with _lock:

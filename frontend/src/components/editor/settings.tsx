@@ -31,7 +31,7 @@ export const EFFORTS: Effort[] = ["low", "medium", "high"];
 export const RENDER_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export const IMAGE_MODELS = [{ id: "gpt-image-2.6-flare", name: "Flare (fast)" }, { id: "gpt-image-2.6-sunburst", name: "Sunburst (best)" }] as const;
 export const IMAGE_QUALITIES = ["auto", "low", "medium", "high", "max"] as const;   //그림 품질 (12-03)
-export type CodexSet = { image: (typeof IMAGE_MODELS)[number]["id"]; quality: (typeof IMAGE_QUALITIES)[number] };   //Render 톱니바퀴 · 효과음 그리기 Codex: 그림 모델 · Quality
+export type CodexSet = { image: (typeof IMAGE_MODELS)[number]["id"]; quality: (typeof IMAGE_QUALITIES)[number]; note?: string };   //Render 톱니바퀴 · 효과음 그리기 Codex: 그림 모델 · Quality · 사용자 요구사항(note, 12-03)
 export type CodexHost = { model: string; effort: (typeof RENDER_EFFORTS)[number] };   //Codex 그림 요청을 맡는 모델과 생각 수준 (설정 창, 기본 gpt-6.2-sol · high)
 export type AppSettings = {
   source: Lang; target: Lang; pagesPerCall: number; ocr: OcrModel; ui: UiLang;   //pagesPerCall: 번역 요청 한 번에 보내는 쪽 수   //ui: 설정 창의 화면 언어

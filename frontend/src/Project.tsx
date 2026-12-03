@@ -26,6 +26,7 @@ type area = [number, number, number, number];
 export type Content = {
   id: number;
   pos: area; //글자 상자 (OCR·번역·렌더용)
+  pos_rot?: number; //탐지 상자를 돌린 각도 (도, 시계 방향 +, 12-03). pos 는 돌리기 전 상자이고 그 가운데를 축으로 돈다. 읽기·지우기·Codex·그리기가 돌린 상자 안만 쓴다
   word: string; //원문
   box_word?: string; //이은 상자에서 이 상자만 따로 읽은 원문 (효과음 늘이기를 이 상자의 글자 수로 잰다)
   translated?: string; //번역문
@@ -88,7 +89,7 @@ const normalizeSettings = (saved: Partial<AppSettings>): AppSettings => {
   const renderBy = bySize((z) => oneOf(saved.renderBy?.[z], ["font", "codex"] as const, "font"));
   const renderFont = bySize((z) => saved.renderFont?.[z] ?? (z === "large" ? old.sfxBig : old.sfxSmall) ?? "");
   const renderWith = oneOf(saved.renderWith, ["font", "codex"] as const, "font");
-  const codexSet = (v?: { image?: unknown; quality?: unknown }): CodexSet => ({ image: oneOf(v?.image, IMAGE_MODELS.map((m) => m.id), "gpt-image-2.6-flare"), quality: oneOf(v?.quality, IMAGE_QUALITIES, "auto") });
+  const codexSet = (v?: { image?: unknown; quality?: unknown; note?: unknown }): CodexSet => ({ image: oneOf(v?.image, IMAGE_MODELS.map((m) => m.id), "gpt-image-2.6-flare"), quality: oneOf(v?.quality, IMAGE_QUALITIES, "auto"), note: typeof v?.note === "string" ? v.note : "" });
   const renderCodex = codexSet(saved.renderCodex);
   const codexHost: CodexHost = { model: typeof saved.codexHost?.model === "string" && saved.codexHost.model ? saved.codexHost.model : "gpt-6.2-sol", effort: oneOf(saved.codexHost?.effort, RENDER_EFFORTS, "high") };
   const eraseWith: EraseModel = oneOf(saved.eraseWith, ["lama", "flux"] as const, "flux");   //예전에 고른 Codex 는 FLUX 로
@@ -133,7 +134,7 @@ const post_inpaint = async (path: string, page: string, contents: Content[], src
   form.append("model", model);
   if (tile) form.append("tile", String(tile));
   form.append("file", await (await fetch(src)).blob(), "image.png");
-  form.append("contents", JSON.stringify(contents.map(({ pos, mask_area, mask, bubble_area, bubble_mask }) => ({ pos, mask_area, mask, bubble_area, bubble_mask }))));
+  form.append("contents", JSON.stringify(contents.map(({ pos, pos_rot, mask_area, mask, bubble_area, bubble_mask }) => ({ pos, pos_rot, mask_area, mask, bubble_area, bubble_mask }))));
   const r = await fetch(`${API}/${path}`, { method: "POST", body: form });
   if (!r.ok) {   //백엔드가 이유(detail)를 보냈으면 그 글만 (12-03, Codex 거절 등)
     const t = await r.text();
@@ -148,11 +149,11 @@ const post_inpaint = async (path: string, page: string, contents: Content[], src
 type Letter = { png?: string; text?: string; box?: area; error?: string };
 const post_letter = async (jobs: [string, Content[], string | undefined][], codex: CodexSet, host: CodexHost) => {
   const form = new FormData();
-  form.append("codex", JSON.stringify({ host: host.model, effort: host.effort, image: codex.image, quality: codex.quality }));   //맡는 모델 · 생각 수준 · 그림 모델 (12-03, 설정의 효과음 그리기 Codex = Render 톱니바퀴)
+  form.append("codex", JSON.stringify({ host: host.model, effort: host.effort, image: codex.image, quality: codex.quality, note: codex.note?.trim() || undefined }));   //맡는 모델 · 생각 수준 · 그림 모델 (12-03, 설정의 효과음 그리기 Codex = Render 톱니바퀴)
   for (const [k, [page, contents, censor]] of jobs.entries()) {
     form.append("file", await (await fetch(page)).blob(), "image.png");
     if (censor) form.append("censor", await (await fetch(censor)).blob(), `${k}.png`);   //검열 붓 자리 (12-03). 파일 이름 = 쪽 순번
-    form.append("contents", JSON.stringify(contents.map((c) => ({ id: c.id, pos: c.pos, mask_area: c.mask_area, mask: c.mask, word: c.word, translated: c.translated, group: c.group, dir: c.dir, rotate: c.rotate_set,
+    form.append("contents", JSON.stringify(contents.map((c) => ({ id: c.id, pos: c.pos, pos_rot: c.pos_rot, mask_area: c.mask_area, mask: c.mask, word: c.word, translated: c.translated, group: c.group, dir: c.dir, rotate: c.rotate_set,
       color: c.color_set || c.look?.color || c.color, stroke: typeof c.stroke_set === "string" ? c.stroke_set : c.stroke ?? undefined }))));
   }
   const r = await fetch(`${API}/codex_letter`, { method: "POST", body: form });
@@ -245,13 +246,13 @@ const post_measure = async (page: string, erased: string, contents: Content[]) =
   form.append("file", await (await fetch(page)).blob(), "image.png");
   form.append("erased", await (await fetch(erased)).blob(), "erased.png");
   //hold = 아직 안 그릴 상자 (Agent detect 뒤 Render 전) → 재지 않는다
-  form.append("contents", JSON.stringify(contents.filter((c) => c.sfx && !c.hold).map(({ id, pos, mask_area, word, box_word, translated, group, letter, mask, font_size, angle, sfx }) => ({ id, pos, mask_area, word, box_word, translated, group, letter, mask: letter ? mask : undefined, font_size, angle, sfx }))));
+  form.append("contents", JSON.stringify(contents.filter((c) => c.sfx && !c.hold).map(({ id, pos, pos_rot, mask_area, word, box_word, translated, group, letter, mask, font_size, angle, sfx }) => ({ id, pos, pos_rot, mask_area, word, box_word, translated, group, letter, mask: letter ? mask : undefined, font_size, angle, sfx }))));
   const r = await fetch(`${API}/sfx_measure`, { method: "POST", body: form });
   if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 300)}`);
   return (await r.json()) as Record<string, Look>;
 };
 //잴 때의 상자 (이게 바뀌면 다시 잰다)
-const lookKey = (c: Content) => `${c.pos.join(",")}|${c.mask_area?.join(",") ?? ""}|${c.mask?.length ?? 0}|${c.group ?? ""}|${c.box_word ?? ""}`;
+const lookKey = (c: Content) => `${c.pos.join(",")}|${c.pos_rot ?? 0}|${c.mask_area?.join(",") ?? ""}|${c.mask?.length ?? 0}|${c.group ?? ""}|${c.box_word ?? ""}`;
 
 export function Project({
   project,
@@ -320,6 +321,7 @@ export function Project({
   //보기: page = 화면 맞춤(기본, 위쪽 ↔ fit), width = 너비 맞춤(위쪽 ↕ fit), zoom = 보기 조절(그림 칸 오른쪽 아래 버튼의 − · +, Ctrl+휠)로 정한 배율 (12-02)
   type Fit = "page" | "width" | "zoom";
   const [fit, setFit] = useState<Fit>("page");
+  const [showBoxes, setShowBoxes] = useState(false);   //그림 위에 탐지 상자를 모두 보인다 (12-03, 오른쪽 위 눈 버튼)
   const [zoom, setZoom] = useState(1);        //fit 이 zoom 일 때: 그림 1px 이 화면에서 몇 px 인가
   const [shownScale, setShownScale] = useState(0);   //지금 보이는 배율 (버튼에 % 로 보여 준다)
   const [viewMenu, setViewMenu] = useState(false);
@@ -586,7 +588,7 @@ const read_boxes = async (page: string, all: Content[]) => {
   return res.map((c) => { const a = agent.get(c.id); return a ? { ...c, word: a.word, translated: a.translated, agent: true, ...(a.hold && { hold: true }) } : c; });
 };
 const read_ocr = async (page: string, boxes: Content[]) => {
-  const res: Content[] = await post_image("ocr", page, boxes.map(({ id, pos, bubble, bubble_area, bubble_mask, user, sfx, group, order, agent, word }) => ({ id, pos, bubble, bubble_area, bubble_mask, user, sfx, group, order, ...(agent && { agent, word }) })) as Content[], { ocr: settings.ocr });
+  const res: Content[] = await post_image("ocr", page, boxes.map(({ id, pos, pos_rot, bubble, bubble_area, bubble_mask, user, sfx, group, order, agent, word }) => ({ id, pos, pos_rot, bubble, bubble_area, bubble_mask, user, sfx, group, order, ...(agent && { agent, word }) })) as Content[], { ocr: settings.ocr });
   const style = new Map(boxes.map(({ id, color_set, stroke_set, edge_set, font, size, move }) => [id, { ...(color_set !== undefined && { color_set }), ...(stroke_set !== undefined && { stroke_set }), ...(edge_set !== undefined && { edge_set }), ...(font !== undefined && { font }), ...(size !== undefined && { size }), ...(move !== undefined && { move }) }]));
   return res.map((c) => ({ ...c, ...style.get(c.id) }));
 };
@@ -779,25 +781,28 @@ const setErased = (page: string, image: string) => {
     for (const [pi, page] of targets.entries()) {
       done[page] = applyTranslations(detected[page], (c) => translations[gid(pi, c.id)]).map(({ hold, ...c }) => c);   //Agent detect 상자도 이제 그린다 (hold 뗌)
     }
+    //설정의 효과음 그리기에서 Codex 를 고른 크기의 효과음은 Codex 가 원본 상자에서 지우기·그리기를 한 번에 한다 (12-02). 같은 번역문으로 이미 그린 것은 다시 안 그린다
+    //모든 쪽을 한꺼번에 보낸다: 상자 수가 고르게 6묶음 이하로 묶어 (요청 6개). 동시에 도는 수는 백엔드가 32개로 막는다
+    //Codex 가 그릴 상자는 그림이 올 때까지 안 그린다 (hold, 12-03: 전에는 그동안 폰트 글자가 보였다가 Codex 그림으로 바뀌었다). 그림이 오면 codexLetter 가 뗀다
+    const codexJobs: [string, Content[]][] = [];
+    for (const page of targets) {
+      const pageW = (await loadImage(page)).naturalWidth;
+      const want = new Set(sfxTargets(done[page]).filter((c) => codexDraws(c, pageW) && c.art?.text !== c.translated).map((c) => c.id));
+      if (!want.size) continue;
+      done[page] = done[page].map((c) => (want.has(c.id) ? { ...c, hold: true } : c));
+      codexJobs.push([page, done[page].filter((c) => want.has(c.id))]);
+    }
     setPageContents((prev) => ({ ...prev, ...done }));
     for (const [i, page] of targets.entries()) {
       if (!sfxTargets(done[page]).length) continue;
       setProgress(`Rendering ${i + 1}/${targets.length}...`);
       await ensureLooks(page, done[page], erasedNow[page] ?? inpaintedImgs[page]);
     }
-    //설정의 효과음 그리기에서 Codex 를 고른 크기의 효과음은 Codex 가 원본 상자에서 지우기·그리기를 한 번에 한다 (12-02). 같은 번역문으로 이미 그린 것은 다시 안 그린다
-    //모든 쪽을 한꺼번에 보낸다: 상자 수가 고르게 6묶음 이하로 묶어 (요청 6개). 동시에 도는 수는 백엔드가 32개로 막는다
-    const codexJobs: [string, Content[]][] = [];
-    for (const page of targets) {
-      const pageW = (await loadImage(page)).naturalWidth;
-      const want = sfxTargets(done[page]).filter((c) => codexDraws(c, pageW) && c.art?.text !== c.translated);
-      if (want.length) codexJobs.push([page, want]);
-    }
     let codexFailed = 0;
     if (codexJobs.length) {
       const total = codexJobs.reduce((n, [, cs]) => n + cs.length, 0);
       setProgress(`Rendering ${total} sound effects with Codex...`);
-      const drawn = await Promise.all(splitJobs(codexJobs).map((jobs) => codexLetter(jobs).catch(() => 0)));
+      const drawn = await Promise.all(splitJobs(codexJobs).map((jobs) => codexLetter(jobs).catch(() => { unhold(jobs); return 0; })));
       codexFailed = total - drawn.reduce((a, b) => a + b, 0);
     }
     setView("rendered");
@@ -1275,36 +1280,52 @@ const setErased = (page: string, image: string) => {
       </g>
     );
   };
-  const [posDrag, setPosDrag] = useState<{ id: number; handle: string; sx: number; sy: number; start: area; rect: area } | null>(null);
-  const startPosDrag = (e: React.PointerEvent, id: number, handle: string, rect: area) => {
+  //deg = 돌린 각도 (12-03, 상자 위 둥근 손잡이 "rot"). 돌린 상자의 손잡이는 상자 안쪽 방향으로 늘리고 줄인다 (맞은편 변은 그 자리에)
+  const [posDrag, setPosDrag] = useState<{ id: number; handle: string; sx: number; sy: number; start: area; rect: area; deg0: number; deg: number } | null>(null);
+  const startPosDrag = (e: React.PointerEvent, id: number, handle: string, rect: area, deg = 0) => {
     if (e.button !== 0) return;
     e.stopPropagation();
     if (handle === "move" && (e.ctrlKey || e.metaKey)) return pick(id, true);   //Ctrl+클릭: 고른 것에서 빼기 (끌지 않는다)
     (e.currentTarget as Element).setPointerCapture(e.pointerId);
     const [x, y] = toImg(e);
-    setPosDrag({ id, handle, sx: x, sy: y, start: rect, rect });
+    setPosDrag({ id, handle, sx: x, sy: y, start: rect, rect, deg0: deg, deg });
   };
   const onPosMove = (e: React.PointerEvent) => {
     const d = posDrag;
     if (!d) return;
-    const [x, y] = toImg(e), [W, H] = imgSize, r: area = [...d.start];
-    if (d.handle === "move") {
-      const dx = Math.max(-r[0], Math.min(W - r[2], x - d.sx)), dy = Math.max(-r[1], Math.min(H - r[3], y - d.sy));
-      return setPosDrag({ ...d, rect: [r[0] + dx, r[1] + dy, r[2] + dx, r[3] + dy] });
+    const [x, y] = toImg(e), [W, H] = imgSize, s = d.start, cx = (s[0] + s[2]) / 2, cy = (s[1] + s[3]) / 2;
+    if (d.handle === "rot") {   //가운데에서 손 쪽 방향 = 상자 위쪽. 0도 근처(±3도)는 0 으로
+      const a = ((Math.round((Math.atan2(y - cy, x - cx) * 180) / Math.PI + 90) % 360) + 540) % 360 - 180;
+      return setPosDrag({ ...d, deg: Math.abs(a) <= 3 ? 0 : a });
     }
-    if (d.handle.includes("w")) r[0] = Math.max(0, Math.min(x, r[2] - 10));
-    if (d.handle.includes("e")) r[2] = Math.min(W, Math.max(x, r[0] + 10));
-    if (d.handle.includes("n")) r[1] = Math.max(0, Math.min(y, r[3] - 10));
-    if (d.handle.includes("s")) r[3] = Math.min(H, Math.max(y, r[1] + 10));
+    if (d.handle === "move") {
+      const dx = d.deg ? x - d.sx : Math.max(-s[0], Math.min(W - s[2], x - d.sx)), dy = d.deg ? y - d.sy : Math.max(-s[1], Math.min(H - s[3], y - d.sy));
+      return setPosDrag({ ...d, rect: [s[0] + dx, s[1] + dy, s[2] + dx, s[3] + dy] });
+    }
+    const t = (d.deg * Math.PI) / 180, cs = Math.cos(t), sn = Math.sin(t);
+    const lx = cx + (x - cx) * cs + (y - cy) * sn, ly = cy - (x - cx) * sn + (y - cy) * cs;   //손 자리를 돌리기 전 상자의 좌표로
+    const [L, T, Rt, B] = d.deg ? [-Infinity, -Infinity, Infinity, Infinity] : [0, 0, W, H];
+    let r: area = [...s];
+    if (d.handle.includes("w")) r[0] = Math.max(L, Math.min(lx, r[2] - 10));
+    if (d.handle.includes("e")) r[2] = Math.min(Rt, Math.max(lx, r[0] + 10));
+    if (d.handle.includes("n")) r[1] = Math.max(T, Math.min(ly, r[3] - 10));
+    if (d.handle.includes("s")) r[3] = Math.min(B, Math.max(ly, r[1] + 10));
+    if (d.deg) {   //가운데가 옮겨 간 만큼을 다시 돌려서 쪽 좌표의 가운데로
+      const ox = (r[0] + r[2]) / 2 - cx, oy = (r[1] + r[3]) / 2 - cy, hw = (r[2] - r[0]) / 2, hh = (r[3] - r[1]) / 2;
+      const nx = cx + ox * cs - oy * sn, ny = cy + ox * sn + oy * cs;
+      r = [nx - hw, ny - hh, nx + hw, ny + hh];
+    }
     setPosDrag({ ...d, rect: r });
   };
   const onPosUp = () => {
     const d = posDrag;
     if (!d) return;
     setPosDrag(null);
-    if (!d.rect.some((v, i) => v !== d.start[i])) return;
-    editContent(d.id, { pos: d.rect.map(Math.round) as area, art: undefined });
+    if (!d.rect.some((v, i) => v !== d.start[i]) && d.deg === d.deg0) return;
+    editContent(d.id, { pos: d.rect.map(Math.round) as area, pos_rot: d.deg || undefined, art: undefined });
   };
+  //돌린 상자를 그림 위에 그릴 때의 SVG 돌리기 (12-03)
+  const rotOf = (c: Content) => (c.pos_rot ? `rotate(${c.pos_rot} ${(c.pos[0] + c.pos[2]) / 2} ${(c.pos[1] + c.pos[3]) / 2})` : undefined);
   //휠로 글자 크기 (11-28): 고른 글자 위에서 휠을 굴리면 고른 것 전부의 Size px 가 10% 씩 커지거나 작아진다. Size px 가 없으면 지금 그려진 크기에서 시작
   const viewRef = useRef<HTMLDivElement>(null);
   const wheelRef = useRef<(e: WheelEvent) => void>(() => {});
@@ -1419,13 +1440,23 @@ const setErased = (page: string, image: string) => {
   //고른 여러 상자의 서식을 한 번에 바꾼다 (TEXT 목록 위 Select 줄 아래의 칸, 11-27)
   //Codex 로 효과음을 그려 상자에 그림(art)으로 넣는다 (12-02). 돌려주는 것: 그린 상자 수
   //jobs = [쪽, 상자들] 여러 개를 요청 하나로 (12-03). 돌려주는 것: 그린 상자 수
+  //Codex 요청이 통째로 실패하면 기다리던 상자(hold)를 폰트로 그린다
+  const unhold = (jobs: [string, Content[]][]) => setPageContents((prev) => {
+    const next = { ...prev };
+    for (const [page, cs] of jobs) { const ids = new Set(cs.map((c) => c.id)); next[page] = (prev[page] ?? []).map((c) => (ids.has(c.id) ? { ...c, hold: undefined } : c)); }
+    return next;
+  });
   const codexLetter = async (jobs: [string, Content[]][]) => {
     const todo = jobs.map(([page, cs]) => [page, cs.filter((c) => c.sfx && c.translated?.trim())] as [string, Content[]]).filter(([, cs]) => cs.length);
     if (!todo.length) return 0;
     const got = await post_letter(todo.map(([page, cs]) => [page, cs, censorImgs[page]]), settings.renderCodex, settings.codexHost);
+    //그림을 넣으면서 hold 를 같이 뗀다 (한 번에 바꿔야 폰트 글자가 잠깐 보이지 않는다). 실패한 상자는 폰트로 그린다
     setPageContents((prev) => {
       const next = { ...prev };
-      todo.forEach(([page], k) => { next[page] = (prev[page] ?? []).map((c) => { const g = got[k]?.[c.id]; return g?.png ? { ...c, art: { png: g.png, text: g.text!, box: g.box! } } : c; }); });
+      todo.forEach(([page, cs], k) => {
+        const sent = new Set(cs.map((c) => c.id));
+        next[page] = (prev[page] ?? []).map((c) => { if (!sent.has(c.id)) return c; const g = got[k]?.[c.id]; return g?.png ? { ...c, hold: undefined, art: { png: g.png, text: g.text!, box: g.box! } } : { ...c, hold: undefined }; });
+      });
       return next;
     });
     const bad = got.flatMap((g) => Object.values(g)).filter((g) => g.error);
@@ -1440,7 +1471,8 @@ const setErased = (page: string, image: string) => {
       const boxes = (page ? pageContents[page] ?? [] : []).filter((c) => ids.includes(c.id) && c.sfx && c.translated?.trim());
       if (!page || !boxes.length) return setProgress("Render with Codex: choose sound effects that have a translation");
       setProgress(`Rendering ${boxes.length} with Codex...`);
-      void codexLetter([[page, boxes]]).then((n) => { editMany(ids, { hold: undefined }); setView("rendered"); if (n) setProgress(`Rendered ${n} with Codex`); }).catch((e) => setProgress(`Render error: ${(e as Error).message}`));
+      editMany(boxes.map((c) => c.id), { hold: true });   //그림이 올 때까지 그 상자는 안 그린다 (12-03). codexLetter 가 그림과 함께 뗀다
+      void codexLetter([[page, boxes]]).then((n) => { editMany(ids, { hold: undefined }); setView("rendered"); if (n) setProgress(`Rendered ${n} with Codex`); }).catch((e) => { unhold([[page, boxes]]); setProgress(`Render error: ${(e as Error).message}`); });
       return;
     }
     if (!page) return;
@@ -1675,10 +1707,21 @@ const setErased = (page: string, image: string) => {
                       </svg>
                     );
                   })()}
+                  {/* 탐지 상자 보기 (12-03, 그림 칸 오른쪽 위 눈 버튼): 이 쪽의 탐지 상자를 모두 주황 테두리와 번호로. 누를 수는 없다 */}
+                  {imgSize[0] > 0 && showBoxes && (
+                    <svg data-shown-boxes className="pointer-events-none absolute inset-0 z-10 h-full w-full overflow-visible" viewBox={`0 0 ${imgSize[0]} ${imgSize[1]}`} preserveAspectRatio="none">
+                      {(curContents ?? []).map((c) => (
+                        <g key={c.id} data-shown-box={c.id} transform={rotOf(c)}>
+                          <rect x={c.pos[0]} y={c.pos[1]} width={c.pos[2] - c.pos[0]} height={c.pos[3] - c.pos[1]} fill="none" stroke="#f97316" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
+                          {boxNo(c, "#f97316")}
+                        </g>
+                      ))}
+                    </svg>
+                  )}
                   {imgSize[0] > 0 && (curContents ?? []).some((c) => c.user && !c.word && !c.translated) && (
                     <svg className="pointer-events-none absolute inset-0 z-20 h-full w-full overflow-visible" viewBox={`0 0 ${imgSize[0]} ${imgSize[1]}`} preserveAspectRatio="none">
                       {(curContents ?? []).filter((c) => c.user && !c.word && !c.translated).map((c) => (
-                        <g key={c.id}>
+                        <g key={c.id} transform={rotOf(c)}>
                           <rect x={c.pos[0]} y={c.pos[1]} width={c.pos[2] - c.pos[0]} height={c.pos[3] - c.pos[1]} fill="rgba(59,130,246,0.12)" stroke="#3b82f6" strokeWidth={2} strokeDasharray="6 4" vectorEffect="non-scaling-stroke" />
                           {boxNo(c, "#3b82f6")}
                         </g>
@@ -1692,7 +1735,7 @@ const setErased = (page: string, image: string) => {
                     return cs.length > 0 && (
                       <svg data-box-hits className="pointer-events-none absolute inset-0 z-20 h-full w-full overflow-visible" viewBox={`0 0 ${imgSize[0]} ${imgSize[1]}`} preserveAspectRatio="none">
                         {[...cs].sort((a, b) => area(b) - area(a)).map((c) => (
-                          <rect key={c.id} data-box-hit={c.id} x={c.pos[0]} y={c.pos[1]} width={c.pos[2] - c.pos[0]} height={c.pos[3] - c.pos[1]} fill="transparent"
+                          <rect key={c.id} data-box-hit={c.id} transform={rotOf(c)} x={c.pos[0]} y={c.pos[1]} width={c.pos[2] - c.pos[0]} height={c.pos[3] - c.pos[1]} fill="transparent"
                             className="pointer-events-auto cursor-pointer stroke-transparent hover:stroke-orange-400" strokeWidth={2} strokeDasharray="5 4" vectorEffect="non-scaling-stroke"
                             onPointerDown={(e) => { if (e.button !== 0) return; e.stopPropagation(); pick(c.id, e.ctrlKey || e.metaKey); }} />
                         ))}
@@ -1707,16 +1750,20 @@ const setErased = (page: string, image: string) => {
                     return shown.length > 0 && (
                       <svg data-selected-boxes className="pointer-events-none absolute inset-0 z-20 h-full w-full touch-none overflow-visible" viewBox={`0 0 ${imgSize[0]} ${imgSize[1]}`} preserveAspectRatio="none">
                         {shown.map((c) => {
-                          const r = posDrag?.id === c.id ? posDrag.rect : c.pos, mx = (r[0] + r[2]) / 2, my = (r[1] + r[3]) / 2;
+                          const r = posDrag?.id === c.id ? posDrag.rect : c.pos, deg = posDrag?.id === c.id ? posDrag.deg : c.pos_rot ?? 0, mx = (r[0] + r[2]) / 2, my = (r[1] + r[3]) / 2;
                           const hs: [string, number, number, string][] = [["nw", r[0], r[1], "nwse-resize"], ["n", mx, r[1], "ns-resize"], ["ne", r[2], r[1], "nesw-resize"], ["w", r[0], my, "ew-resize"], ["e", r[2], my, "ew-resize"], ["sw", r[0], r[3], "nesw-resize"], ["s", mx, r[3], "ns-resize"], ["se", r[2], r[3], "nwse-resize"]];
                           return (
-                            <g key={c.id} data-posbox={c.id}>
+                            <g key={c.id} data-posbox={c.id} data-posrot={deg} transform={deg ? `rotate(${deg} ${mx} ${my})` : undefined}>
                               <rect x={r[0]} y={r[1]} width={r[2] - r[0]} height={r[3] - r[1]} fill="rgba(249,115,22,0.12)" stroke="#f97316" strokeWidth={2} vectorEffect="non-scaling-stroke"
-                                className={one ? "pointer-events-auto cursor-move" : ""} onPointerDown={one ? (e) => startPosDrag(e, c.id, "move", c.pos) : undefined} {...(one ? ev : {})} />
+                                className={one ? "pointer-events-auto cursor-move" : ""} onPointerDown={one ? (e) => startPosDrag(e, c.id, "move", c.pos, c.pos_rot ?? 0) : undefined} {...(one ? ev : {})} />
                               {boxNo({ ...c, pos: r }, "#f97316")}
+                              {/* 돌리기 손잡이 (12-03): 상자 위 가운데의 둥근 점. 번역 글자 자리를 돌리는 손잡이와 같은 모양 */}
+                              {one && <line x1={mx} y1={r[1]} x2={mx} y2={r[1] - 2.6 * k} stroke="#f97316" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />}
+                              {one && <circle data-posrotate className="pointer-events-auto fill-white" style={{ cursor: "grab" }} cx={mx} cy={r[1] - 2.6 * k} r={k * 0.65} stroke="#f97316" strokeWidth={1.5} vectorEffect="non-scaling-stroke"
+                                onPointerDown={(e) => startPosDrag(e, c.id, "rot", c.pos, c.pos_rot ?? 0)} {...ev} />}
                               {one && hs.map(([h, x, y, cur]) => (
                                 <rect key={h} data-poshandle={h} className="pointer-events-auto fill-white" stroke="#f97316" style={{ cursor: cur }} x={x - k / 2} y={y - k / 2} width={k} height={k} strokeWidth={1.5} vectorEffect="non-scaling-stroke"
-                                  onPointerDown={(e) => startPosDrag(e, c.id, h, c.pos)} {...ev} />
+                                  onPointerDown={(e) => startPosDrag(e, c.id, h, c.pos, c.pos_rot ?? 0)} {...ev} />
                               ))}
                             </g>
                           );
@@ -1882,6 +1929,14 @@ const setErased = (page: string, image: string) => {
                </label>
              )}
            </div>
+           {/* 탐지 상자 보기 버튼 (12-03, 그림 칸 오른쪽 위 = TEXT 탭 바로 왼쪽): 누르면 이 쪽의 탐지 상자를 모두 보이고, 다시 누르면 숨긴다 */}
+           <button type="button" data-show-boxes-button className={`absolute right-3 top-2 z-20 flex h-8 w-8 items-center justify-center rounded-lg border shadow-sm backdrop-blur hover:bg-muted ${showBoxes ? "bg-primary text-primary-foreground hover:bg-primary/90" : "bg-background/90"}`}
+             onClick={() => setShowBoxes(!showBoxes)} title={translator(settings.ui)(showBoxes ? "Hide detection boxes" : "Show detection boxes")}>
+             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+               <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" /><circle cx="12" cy="12" r="3" />
+               {!showBoxes && <path d="M4 4l16 16" />}
+             </svg>
+           </button>
            {/* 보기 조절 (12-02, 그림 칸 오른쪽 아래): 지금 배율. 누르면 − · + 가 뜬다. Ctrl+휠 = 확대·축소, Ctrl+0 = 화면 맞춤. 맞춤 방식 목록은 넣었다가 뺐다 */}
            <div data-view-control className="absolute bottom-5 right-5 z-20 text-xs">
              {viewMenu && (

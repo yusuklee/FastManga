@@ -53,6 +53,9 @@ function GearButton<K extends keyof typeof GEAR>({ kind, className, value, onPic
               <select {...{ [`data-${kind}-quality`]: "" }} className={gearPick} value={set.quality} onChange={(e) => onCodex?.({ quality: e.target.value as CodexSet["quality"] })}>
                 {IMAGE_QUALITIES.map((m) => <option key={m} value={m}>Quality {m}</option>)}
               </select>
+              {/* 사용자 요구사항 (12-03): Codex 지시문 끝에 붙는다. PROCESS 의 효과음 그리기 Codex 도 같은 값 */}
+              <textarea {...{ [`data-${kind}-note`]: "" }} rows={3} className="rounded border bg-background px-1.5 py-1 text-xs outline-none placeholder:text-muted-foreground" placeholder="Requests for Codex (optional)"
+                value={set.note ?? ""} onChange={(e) => onCodex?.({ note: e.target.value })} />
             </>
           )}
         </span>

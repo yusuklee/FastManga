@@ -169,11 +169,23 @@ def join_crops(crops, h=300, gap=30):
     return out
 
 
+def latin(s):   # 글자(띄어쓰기 빼고)의 60% 이상이 로마자
+    t = [ch for ch in s if not ch.isspace()]
+    return len(t) >= 3 and sum(ch.isascii() and ch.isalpha() for ch in t) >= 0.6 * len(t)
+
+
 def ocr_boxes(image, boxes, ocr="hayai"):
     image = image.convert("RGB")
     arr = np.array(image)
     W, H = image.size
-    text_boxes = [(max(0, int(b["pos"][0])), max(0, int(b["pos"][1])), min(W, int(b["pos"][2])), min(H, int(b["pos"][3]))) for b in boxes]
+    from Process import rotbox
+    #돌린 상자(pos_rot, 12-03)는 그 상자를 감싸는 똑바른 상자로 마스크·색을 재고, 마스크는 돌린 상자 안으로 자른다. 글자는 똑바로 편 그림으로 읽는다
+    text_boxes = [rotbox.bbox(b["pos"], rotbox.rot(b), W, H) if rotbox.rot(b) else (max(0, int(b["pos"][0])), max(0, int(b["pos"][1])), min(W, int(b["pos"][2])), min(H, int(b["pos"][3]))) for b in boxes]
+    def clip(b, erase, mask):   # 돌린 상자 밖의 마스크는 버린다 (옆 상자의 글자를 지우지 않게)
+        if not rotbox.rot(b):
+            return mask
+        x1, y1, x2, y2 = erase
+        return np.logical_and(mask, rotbox.inside(b["pos"], rotbox.rot(b), H, W)[y1:y2, x1:x2])
 
     prob, line_map = get_word_line_maps(image)
     page_mask = filter_expand_ctd_mask(prob)
@@ -183,7 +195,7 @@ def ocr_boxes(image, boxes, ocr="hayai"):
     bbox = {i: (int(x), int(y), int(x + w), int(y + h)) for i, (x, y, w, h, a) in enumerate(stats) if i > 0}
 
     erase_boxes = [expand_RF(labels, bbox, pos) for pos in text_boxes]
-    crops = [image.crop(pos) for pos in text_boxes]
+    crops = [Image.fromarray(rotbox.upright(arr, rotbox.grow(b["pos"]), rotbox.rot(b))) if rotbox.rot(b) else image.crop(pos) for b, pos in zip(boxes, text_boxes)]   # 펴서 읽을 때는 조금 넓혀서 (글자 끝이 잘리지 않게)
     # 사용자가 이은 상자: 순서대로 같은 높이로 맞춰 가로로 이어 붙여 한 번에 읽고, 첫 상자에 넣는다 (나머지는 빈 글자)
     groups = {}
     for i, b in enumerate(boxes):
@@ -194,6 +206,10 @@ def ocr_boxes(image, boxes, ocr="hayai"):
     solo = [i for i in range(len(crops)) if i not in grouped and i not in given]
     words = [boxes[i]["word"] if i in given else "" for i in range(len(crops))]
     for i, w in zip(solo, ocr_texts([crops[i] for i in solo], ocr)):
+        words[i] = w
+    #돌린 상자를 편 그림이 세로로 길고 읽은 글이 거의 로마자면 옆으로 누운 영어 줄이다 → 눕혀서 다시 읽는다 (세로로는 잘못 읽는다, 12-03)
+    side = [i for i in solo if rotbox.rot(boxes[i]) and crops[i].height > 1.5 * crops[i].width and latin(words[i])]
+    for i, w in zip(side, ocr_texts([crops[i].rotate(90, expand=True) for i in side], ocr) if side else []):
         words[i] = w
     for idx in groups.values():   # 묶음은 따로 읽는다 (다른 조각과 한 번에 읽으면 결과가 흔들림)
         idx.sort(key=lambda i: boxes[i].get("order") or 0)
@@ -208,24 +224,27 @@ def ocr_boxes(image, boxes, ocr="hayai"):
                 continue
             word = ""
         ex1, ey1, ex2, ey2 = erase
-        mask, letter = page_mask[ey1:ey2, ex1:ex2], False
+        mask, letter = clip(b, erase, page_mask[ey1:ey2, ex1:ex2]), False
         from Process.sfx_style import stroke_width
         # 글자 마스크 (11-19 결정): 대사는 전부 comic-text-detector, 효과음은 전부 SAM 2.1. 글자색·테두리·굵기를 정하는 방식은 둘이 같다 (enclosed_colors)
         if b.get("sfx"):   # 효과음: SAM 2.1 마스크 → 최적의 직사각형 → 직사각형에서 색 (11-20 결정)
             from Process import sam_mask
             from Process.sfx_style import sfx_colors
             erase, mask = sam_mask.letter_mask(image, pos)   # 지우기도 SAM 2.1 마스크로
+            mask = clip(b, erase, mask)
             letter = True                                    # 회전·크기도 이 마스크를 감싸는 가장 작은 직사각형으로 정한다 (11-19 결정: 탐지기가 잡은 상자도 사람이 그린 상자와 같게)
             color, stroke, stroke_w, glyph = sfx_colors(image, pos)
             from Process.sfx_style import letter_size
             size = letter_size(mask, box_words.get(i_, word) if b.get("group") is not None else word)   # 글자 마스크의 넓이 ÷ 글자 수 (11-27). 마스크가 비면 0 → 아래에서 예전 방식
         else:              # 대사: RF-DETR 상자에서 색
             count = len("".join(word.split()))   # 글자 크기 (11-19 결정): 글자 상자 넓이 ÷ 글자 수 의 제곱근 (글자 하나가 차지하는 정사각형의 한 변). 글자가 없으면 예전 방식(글자 줄 굵기)
-            size = round(((pos[2] - pos[0]) * (pos[3] - pos[1]) / count) ** 0.5) if count else 0
+            src = b["pos"] if rotbox.rot(b) else pos   # 돌린 상자는 돌리기 전 상자의 넓이
+            size = round(((src[2] - src[0]) * (src[3] - src[1]) / count) ** 0.5) if count else 0
             color, stroke, stroke_w, glyph = enclosed_colors(arr, pos, page_mask)
         lines.append({
             **({"id": b["id"]} if "id" in b else {}),
-            "pos": pos,
+            "pos": [float(v) for v in b["pos"]] if rotbox.rot(b) else pos,
+            **({"pos_rot": b["pos_rot"]} if rotbox.rot(b) else {}),
             "mask_area": erase,
             "word": word,
             "page": 1,

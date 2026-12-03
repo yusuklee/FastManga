@@ -8,7 +8,7 @@ import { CLAUDE_CODE_MODELS, EFFORTS, type ChatWith, type Effort } from "./setti
 //도구가 도는 동안 CHAT 줄·아래 상태 줄에 보이는 글 (12-03): ~ing...
 const DOING: Record<string, string> = {
   list_pages: "Listing pages", get_page: "Reading", view_page: "Viewing", add_boxes: "Adding boxes to", read_boxes: "Reading boxes on",
-  set_translations: "Translating", set_words: "Fixing source text on", erase: "Erasing", delete_boxes: "Deleting boxes on",
+  set_translations: "Translating", set_words: "Fixing source text on", erase: "Erasing", delete_boxes: "Deleting boxes on", link_boxes: "Linking boxes on", reset_page: "Resetting", rotate_boxes: "Rotating boxes on",
 };
 
 export type ChatSet = { chatWith: ChatWith; chatModel: string; chatCodexModel: string; chatEffort: Effort };
@@ -142,7 +142,7 @@ export function Chat({ hidden, project, page, selected, source, target, ocr, set
           if (ev.t === "session") session.current = ev.id ?? session.current;
           else if (ev.t === "text") setMsgs((m) => [...m, { role: "assistant", text: ev.text }]);
           else if (ev.t === "tool") {
-            if ((ev.name === "erase" || ev.name === "delete_boxes") && ev.args?.page) pictures.add(Number(ev.args.page));
+            if ((ev.name === "erase" || ev.name === "delete_boxes" || ev.name === "reset_page") && ev.args?.page) pictures.add(Number(ev.args.page));
             const doing = `${DOING[ev.name] ?? "Working"}${ev.args?.page ? ` page ${ev.args.page}` : ""}...`;   //도구가 도는 동안 ~ing... (12-03, 사용자 결정): CHAT 줄과 아래 상태 줄
             onStatus?.(doing);
             setMsgs((m) => [...m, { role: "tool", id: ev.id, state: "run", text: doing }]);

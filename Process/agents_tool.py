@@ -80,7 +80,9 @@ def get_page(name, page):
              "word": c.get("word", ""),  # 원문
              "translated": c.get("translated", ""),  # 번역문
              "sfx": bool(c.get("sfx")),  # 효과음인지
-             "mask": "auto" if c.get("mask") else "none"}  # 글자 마스크: OCR 때 SAM 2.1·CTD 가 만듦 / 없음 (12-03)
+             "mask": "auto" if c.get("mask") else "none",  # 글자 마스크: OCR 때 SAM 2.1·CTD 가 만듦 / 없음 (12-03)
+             **({"group": c["group"], "order": c.get("order")} if c.get("group") is not None else {}),  # 이은 상자: 묶음 번호 · 묶음 안 순서 (12-03)
+             **({"rotate": c["pos_rot"]} if c.get("pos_rot") else {})}  # 돌린 상자: pos 를 그 가운데를 축으로 시계 방향으로 돌린 각도 (12-03)
             for c in boxes]
 
 
@@ -122,6 +124,7 @@ def view_page(name, page, kind="original",crop=None):
 #채팅으로 시킬 세 가지에 필요한 것:
 #  탐지상자 확인: add_boxes(에이전트가 view_page 로 그림을 보고 빠진 글자의 자리를 줘서 추가) · delete_boxes(빼고 원본으로) · read_boxes(새 상자 읽기)
 #  번역:          set_translations(번역문 넣기. 번역 자체는 에이전트가 get_page 의 원문을 보고 한다) · set_words(잘못 읽힌 원문 고치기)
+#  잇기:          link_boxes(나뉜 글자를 한 단어로 잇기, 12-03)
 #  지우기:        erase(고른 상자를 다시 지운다)
 #
 #모두 project.json 을 읽고 고쳐 쓴다. 주의: 앱 화면이 그 프로젝트를 열어 두고 있으면 화면은 바뀐 것을 모르고,
@@ -129,7 +132,7 @@ def view_page(name, page, kind="original",crop=None):
 from projects import save_meta, project_lock
 
 STYLE = ("color_set", "stroke_set", "edge_set", "font", "size", "move")     # 사용자가 고친 모양. 상자를 다시 읽어도 남긴다
-OCR_KEYS = ("id", "pos", "bubble", "bubble_area", "bubble_mask", "user", "sfx", "group", "order")   # 읽을 때 보내는 값 (화면의 read_boxes 와 같다)
+OCR_KEYS = ("id", "pos", "pos_rot", "bubble", "bubble_area", "bubble_mask", "user", "sfx", "group", "order")   # 읽을 때 보내는 값 (화면의 read_boxes 와 같다)
 
 
 #쪽 번호 → 파일 이름 (범위를 벗어나면 에이전트가 읽고 고칠 수 있게 이유를 적는다)
@@ -236,9 +239,119 @@ def set_translations(name, page, translations):
         boxes = meta.get("contents", {}).get(file, [])
         texts = {int(k): v for k, v in translations.items()}   # JSON 으로 오면 번호가 글자다
         for c in _pick(boxes, list(texts)):
+            #에이전트는 그리지 않는다 (12-03 사용자 결정): 아직 안 그려진 상자(번역문이 없었거나 hold)는 hold 로 두고, 사용자가 Render · PROCESS 를 누를 때 그린다.
+            #  이미 그려져 있던 상자(번역검수)는 번역문만 바뀐다
+            new = c.get("hold") or not (c.get("translated") or "").strip()
             c["translated"] = texts[c["id"]]
+            if new:
+                c["hold"] = True
+            if c.get("group") is not None and (c.get("order") or 1) == 1:   # 이은 묶음의 첫 상자 = 묶음 전체 번역문 → 상자들에 나눈다 (화면의 applyTranslations 와 같다)
+                c["groupText"] = texts[c["id"]]
+                for o in boxes:
+                    if o.get("group") == c["group"] and new:
+                        o["hold"] = True
+                _split_group(boxes, c["group"])
         save_meta(d, meta)
     return len(texts)
+
+
+#이은 상자: 첫 상자의 묶음 번역문을 상자 넓이 비율대로 글자를 나눠 순서대로 각 상자에 넣는다 (화면의 splitGroups 와 같다)
+def _split_group(boxes, g):
+    grp = sorted((c for c in boxes if c.get("group") == g), key=lambda c: c.get("order") or 0)
+    chars = list("".join((grp[0].get("groupText") or "").split()))
+    if len(grp) < 2 or not chars:
+        return
+    w = [max(1, (c["pos"][2] - c["pos"][0]) * (c["pos"][3] - c["pos"][1])) for c in grp]
+    raw = [len(chars) * x / sum(w) for x in w]
+    n = [int(r) for r in raw]
+    for i in sorted(range(len(n)), key=lambda i: raw[i] - n[i], reverse=True)[:len(chars) - sum(n)]:   # 남은 글자는 소수점 아래가 큰 상자부터
+        n[i] += 1
+    while len(chars) >= len(grp) and 0 in n:   # 글자가 상자 수 이상이면 빈 상자가 없게
+        n[n.index(max(n))] -= 1
+        n[n.index(0)] += 1
+    k = 0
+    for c, m in zip(grp, n):
+        c["translated"] = "".join(chars[k:k + m])
+        k += m
+
+
+#탐지 상자를 돌린다 (그림 위 주황 상자의 둥근 손잡이와 같다, 12-03). boxes = [{"id": 번호, "angle": 도(시계 방향 +, 0 = 똑바로), "pos": [x0, y0, x1, y1](주면 돌리기 전 상자도 바꾼다)}]
+#  원문·번역·마스크는 그대로 두고, 읽기·지우기·Codex·그리기가 돌린 상자 안만 쓴다. 옛 자리로 그린 Codex 그림(art)은 뺀다. 돌려주는 것: 바꾼 상자 수
+def rotate_boxes(name, page, boxes):
+    d = project_dir(name)
+    with project_lock(name):
+        meta = load_meta(d)
+        file = _file(meta, page)
+        W, H = Image.open(os.path.join(d, "pages", file)).size
+        have = meta.get("contents", {}).get(file, [])
+        by = {c["id"]: c for c in _pick(have, [int(b["id"]) for b in boxes])}
+        for b in boxes:
+            c = by[int(b["id"])]
+            if b.get("pos") is not None:
+                x0, y0, x1, y1 = (float(v) for v in b["pos"])
+                x0, x1, y0, y1 = min(x0, x1), max(x0, x1), min(y0, y1), max(y0, y1)
+                if x1 - x0 < 4 or y1 - y0 < 4 or (x0 + x1) / 2 < 0 or (x0 + x1) / 2 > W or (y0 + y1) / 2 < 0 or (y0 + y1) / 2 > H:
+                    raise ValueError(f"box {list(b['pos'])} is too small or outside the page ({W}x{H})")
+                c["pos"] = [round(x0), round(y0), round(x1), round(y1)]
+            a = ((float(b.get("angle") or 0) + 180) % 360) - 180
+            if abs(a) < 0.5:
+                c.pop("pos_rot", None)
+            else:
+                c["pos_rot"] = round(a, 1)
+            c.pop("art", None)
+        save_meta(d, meta)
+    return len(boxes)
+
+
+#쪽을 원본 이미지로 초기화한다 (도구 줄의 둥근 화살표와 같다, 12-03): 상자 전부와 지운 그림을 버린다. 검열 붓 자리는 그대로. 돌려주는 것: 버린 상자 수
+def reset_page(name, page):
+    d = project_dir(name)
+    with project_lock(name):
+        meta = load_meta(d)
+        file = _file(meta, page)
+        n = len(meta.get("contents", {}).pop(file, []))
+        path = os.path.join(d, "erased", file + ".png")
+        if os.path.isfile(path):
+            os.remove(path)
+        if file in meta.get("erased", []):
+            meta["erased"].remove(file)
+        save_meta(d, meta)
+    return n
+
+
+#나뉜 글자를 한 단어로 잇는다 (도구 줄의 잇기와 같다, 12-03). ids = 읽는 순서대로 2개 이상
+#  이은 상자는 다시 읽어야 해서 원문·번역·마스크를 비운다 → read_boxes 가 묶음을 한 단어로 읽어 첫 상자에 넣는다. 이미 다른 묶음에 있던 상자는 그 묶음에서 빠진다
+#돌려주는 것: 묶음 번호와 순서대로의 상자 번호
+def link_boxes(name, page, ids):
+    ids = list(dict.fromkeys(int(i) for i in ids))
+    if len(ids) < 2:
+        raise ValueError("give at least 2 box ids, in reading order")
+    d = project_dir(name)
+    with project_lock(name):
+        meta = load_meta(d)
+        file = _file(meta, page)
+        boxes = meta.get("contents", {}).get(file, [])
+        _pick(boxes, ids)
+
+        def fresh(c):
+            c["word"] = ""
+            for k in ("translated", "groupText", "mask"):
+                c.pop(k, None)
+        for g in {c.get("group") for c in boxes if c["id"] in ids and c.get("group") is not None}:   # 원래 묶음에서 빼고 남은 순서를 다시 매긴다. 하나만 남으면 푼다
+            rest = sorted((c for c in boxes if c.get("group") == g and c["id"] not in ids), key=lambda c: c.get("order") or 0)
+            for k, c in enumerate(rest):
+                fresh(c)
+                if len(rest) < 2:
+                    c.pop("group", None); c.pop("order", None)
+                else:
+                    c["order"] = k + 1
+        g = max((c.get("group") or 0 for c in boxes), default=0) + 1
+        by = {c["id"]: c for c in boxes}
+        for k, i in enumerate(ids):
+            fresh(by[i])
+            by[i]["group"], by[i]["order"] = g, k + 1
+        save_meta(d, meta)
+    return {"group": g, "ids": ids}
 
 
 #원문을 고쳐 쓴다 (글자 읽기가 틀렸을 때. 에이전트가 그림을 보고 읽은 글을 넣는다). words = {상자 번호: 원문}. 번역·자리·마스크는 그대로 둔다. 돌려주는 것: 바꾼 상자 수
