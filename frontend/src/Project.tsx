@@ -1425,6 +1425,7 @@ const setErased = (page: string, image: string) => {
       return;
     }
     if (!page) return;
+    if (!inpaintedImgs[page]) return setProgress("Erase first: press Erase, then Render");   //지운 그림이 없으면 그리지 않는다 (12-03 사용자 결정, Font 만. Codex 는 지우기·그리기를 한 번에 한다)
     //PROCESS 를 안 거친 상자 (12-03, Agent detect 등 마스크 없는 상자): PROCESS 와 같은 단계로 먼저 잰다 = 마스크(효과음 SAM 2.1)·색·글자 크기 (원문은 다시 안 읽음)
     //→ 효과음 모양(look)을 잰 뒤 그린다 (지운 그림이 없으면 원본으로 잰다). hold(아직 안 그림)를 뗀다
     const fresh = (c: Content) => ({ ...c, font: undefined, art: undefined, hold: undefined });
