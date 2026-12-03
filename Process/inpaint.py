@@ -96,7 +96,19 @@ def room():
     return torch.cuda.get_device_properties(0).total_memory - torch.cuda.memory_reserved() - SPARE
 
 
-#model: "lama" 또는 "flux" (FLUX.3 Klein, Process/flux.py). 흐름은 같고 조각을 지우는 모델만 다르다 (11-27)
+#Codex 에 보낼 자리 (한 번에 지우고 그리기, backend /codex_letter) = 탐지 상자(pos) 그대로 (12-02 사용자 결정: 넓힌 지우기 상자가 아니라 상자만). 글자 마스크는 그 상자 안만 잘라서 (없으면 None)
+def box_crop(image, c):
+    W, H = image.size
+    x1, y1, x2, y2 = max(0, int(c["pos"][0])), max(0, int(c["pos"][1])), min(W, int(round(c["pos"][2]))), min(H, int(round(c["pos"][3])))
+    if not c.get("mask"):
+        return (x1, y1, x2, y2), None
+    (ex1, ey1, ex2, ey2), m = box_masks(image, [c])[0]
+    page = np.zeros((H, W), bool)
+    page[ey1:ey2, ex1:ex2] = m
+    return (x1, y1, x2, y2), page[y1:y2, x1:x2]
+
+
+#model: "lama" 또는 "flux" (FLUX.3 Klein, Process/flux.py). 흐름은 같고 조각을 지우는 모델만 다르다 (11-27). 지우기에는 Codex 를 안 쓴다 (12-03 사용자 결정)
 def inpaint_lama(image, contents, tile=None, model="lama"):
     use_flux = model == "flux"
     if use_flux:

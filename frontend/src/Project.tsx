@@ -1,11 +1,12 @@
 import { Group, Panel, Separator } from "react-resizable-panels";
 import { Button } from "@/components/ui/button";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Text, flipPatch } from "./components/editor/text";
+import { AgentPicks, Chat, type ChatTool } from "./components/editor/chat";
 import { Guide, HelpButton, ShortcutHelp, type GuideId } from "./components/editor/guide";
 import { actionOf, comboOf } from "./components/editor/shortcuts";
 import { translator } from "./components/editor/i18n";
-import { SettingsDialog, DEFAULT_SETTINGS, PAGES_PER_CALL, loadKey, loadSettings, saveSettings, fetchSaved, postSaved, translateTarget, PROVIDERS, LOCAL_MODELS, type AppSettings, type SavedSettings } from "./components/editor/settings";
+import { SettingsDialog, DEFAULT_SETTINGS, PAGES_PER_CALL, loadKey, loadSettings, saveSettings, fetchSaved, postSaved, translateTarget, PROVIDERS, LOCAL_MODELS, CLAUDE_CODE_MODELS, SIZES, sizeClass, type SizeClass, type EraseModel, type CodexSet, type CodexHost, RENDER_EFFORTS, IMAGE_MODELS, IMAGE_QUALITIES, type AppSettings, type SavedSettings } from "./components/editor/settings";
 import { SplitButton } from "./components/editor/splitbutton";
 import { ProcessDialog, type DetectWhat } from "./components/editor/processdialog";
 import { PageList } from "./components/editor/pagelist";
@@ -35,6 +36,10 @@ export type Content = {
   bubble_area?: area; //글자가 들어간 말풍선 상자 (지우기용, 다른 상자와 같이 써도 있음)
   bubble_mask?: string; //말풍선 실제 모양 (base64 PNG, bubble_area 크기). 지우기 때 이 안을 말풍선 색으로 칠한다
   font_size?: number; //원본 글자 크기(px)
+  agent?: boolean; //Agent detect 로 에이전트가 원문을 넣은 안 읽은 상자 (12-02): OCR 하지 않고, 마스크 없이 상자 전체를 지운다
+  hold?: boolean; //Agent detect 로 원문·번역만 채우고 아직 안 그린 상자. PROCESS 나 Render 를 누르면 뗀다 (Erase 는 지우기만)
+  size0?: number | null; //손잡이를 처음 쓰기 전의 글자 크기 (12-03, null = 자동). Unmove 가 이 값으로 되돌린다
+  wiped?: boolean; //Erase 버튼으로 지운 상자 (12-03). Delete 하면 그 자리를 원본으로 되돌린다 (마스크가 없어도)
   angle?: number; //원본 줄의 기울기(도, 시계 방향 +). 렌더 때 이만큼 돌려서 찍는다
   user?: boolean; //＋ 로 직접 그린 상자. DETECT 를 다시 해도 남는다
   letter?: boolean; //mask 가 SAM 2.1 이 준 글자 모양 그대로다 (직접 그린 효과음 상자). 효과음 렌더가 이 마스크로 잰다
@@ -58,6 +63,7 @@ export type Content = {
   stroke_width?: number | null; //원본 테두리 굵기(px). 없으면 글자 크기의 1/12 로 그린다
   thick?: number; //원본 획 굵기(px). 번역문 획을 이 굵기에 맞춘다
   look?: Look; //효과음: 원본에서 잰 글자색·회전·늘이기·글자 크기 (백엔드 /sfx_measure). 화면이 이 값으로 그린다 (11-28)
+  art?: { png: string; text: string; box: area }; //Codex 가 그린 효과음 (투명 PNG base64, 그때의 번역문, 놓을 자리. 12-02). 번역문이 같을 때만 폰트 대신 이 그림을 그린다
 };
 
 //폰트 선택지. regular/bold 는 백엔드 /fontfiles/ 아래 상대 경로 (없으면 시스템 폰트)
@@ -72,15 +78,37 @@ const normalizeSettings = (saved: Partial<AppSettings>): AppSettings => {
   const provider = saved.provider && saved.provider in PROVIDERS ? saved.provider : "gemini";
   const localModel = LOCAL_MODELS.some((m) => m.id === saved.localModel) ? saved.localModel! : DEFAULT_SETTINGS.localModel;
   const ocr = saved.ocr === "paddle" ? "paddle" : "hayai";
-  const inpaint = saved.inpaint === "flux" ? "flux" : "lama";
+  const old = saved as { inpaint?: string; sfxBig?: string; sfxSmall?: string };   //예전 설정: 지우기 모델 하나, 효과음 Auto 의 큰·작은 글씨 폰트 → 크기별 값의 처음 값으로
+  const oneOf = <T extends string>(v: unknown, list: readonly T[], def: T): T => (list.includes(v as T) ? (v as T) : def);
+  const bySize = <T,>(f: (z: SizeClass) => T) => Object.fromEntries(SIZES.map((z) => [z, f(z)])) as Record<SizeClass, T>;
+  //지우기 모델 하나 (12-03): 예전의 크기별 값(inpaintBy)이 있으면 작은 글씨 값으로. 예전에 고른 Codex 는 LaMa 로
+  const oldBy = (saved as { inpaintBy?: Partial<Record<SizeClass, string>> }).inpaintBy;
+  const inpaintWith = oneOf(saved.inpaintWith ?? oldBy?.small ?? old.inpaint, ["lama", "flux"] as const, "lama");
+  const brushWith = oneOf(saved.brushWith, ["lama", "flux"] as const, "lama");
+  const renderBy = bySize((z) => oneOf(saved.renderBy?.[z], ["font", "codex"] as const, "font"));
+  const renderFont = bySize((z) => saved.renderFont?.[z] ?? (z === "large" ? old.sfxBig : old.sfxSmall) ?? "");
+  const renderWith = oneOf(saved.renderWith, ["font", "codex"] as const, "font");
+  const codexSet = (v?: { image?: unknown; quality?: unknown }): CodexSet => ({ image: oneOf(v?.image, IMAGE_MODELS.map((m) => m.id), "gpt-image-2.6-flare"), quality: oneOf(v?.quality, IMAGE_QUALITIES, "auto") });
+  const renderCodex = codexSet(saved.renderCodex);
+  const codexHost: CodexHost = { model: typeof saved.codexHost?.model === "string" && saved.codexHost.model ? saved.codexHost.model : "gpt-6.2-sol", effort: oneOf(saved.codexHost?.effort, RENDER_EFFORTS, "high") };
+  const eraseWith: EraseModel = oneOf(saved.eraseWith, ["lama", "flux"] as const, "flux");   //예전에 고른 Codex 는 FLUX 로
+  const pagesPerCall = Number(saved.pagesPerCall) >= 1 ? Math.round(Number(saved.pagesPerCall)) : PAGES_PER_CALL;   //예전의 "요청 수" 설정은 버리고 기본값으로
   const claudeModel = PROVIDERS.claude.models.includes(saved.claudeModel ?? "") ? saved.claudeModel! : DEFAULT_SETTINGS.claudeModel;
-  return { ...DEFAULT_SETTINGS, ...saved, provider, localModel, ocr, inpaint, claudeModel };
+  const via = saved.via === "claudecode" || saved.via === "codex" ? saved.via : "api";
+  const claudeCodeModel = CLAUDE_CODE_MODELS.includes(saved.claudeCodeModel ?? "") ? saved.claudeCodeModel! : DEFAULT_SETTINGS.claudeCodeModel;
+  const chatModel = oneOf(saved.chatModel, CLAUDE_CODE_MODELS, "sonnet"), chatEffort = oneOf(saved.chatEffort, ["low", "medium", "high"] as const, "low");
+  const theme = oneOf(saved.theme, ["light", "dark"] as const, "light");
+  const chatWith = oneOf(saved.chatWith, ["claudecode", "codex"] as const, "claudecode"), chatCodexModel = typeof saved.chatCodexModel === "string" ? saved.chatCodexModel : "";
+  const { findWith: _w, findModel: _m, findEffort: _e, inpaintBy: _i, eraseCodex: _ec, agentMask: _am, ...rest } = saved as Partial<AppSettings> & { findWith?: unknown; findModel?: unknown; findEffort?: unknown; inpaintBy?: unknown; eraseCodex?: unknown; agentMask?: unknown };   //없앤 설정(Find missed · Auto detect · 크기별 지우기 모델 · Erase 의 Codex)은 저장 파일에서도 뺀다
+  return { ...DEFAULT_SETTINGS, ...rest, theme, chatWith, chatCodexModel, via, provider, localModel, ocr, inpaintWith, brushWith, renderBy, renderFont, pagesPerCall, eraseWith, renderWith, renderCodex, codexHost, claudeModel, claudeCodeModel, chatModel, chatEffort };
 };
 
 type PageContents = { [page: string]: Content[] };
 //글자 하나의 서식 (By letter): 글자색·테두리(null = 없음)·폰트·크기 배율(나머지 글자 대비)·뒤틀기·기울기
 export type CharStyle = { ch: string; color_set?: string; stroke_set?: string | null; edge_set?: number; font?: string; scale?: number; warp?: Warp };
 export const charOf = (c: Content, i: number): CharStyle | undefined => (c.chars?.[i]?.ch === (c.translated ?? "")[i] ? c.chars?.[i] : undefined);
+//Unmove (12-03): 자리·상자·각도를 빼고, 손잡이를 쓰기 전 글자 크기(size0)가 적혀 있으면 그 크기로 되돌린다
+export const unmoved = (c?: Content): Partial<Content> => ({ move: undefined, box: undefined, rotate_set: undefined, ...(c && c.size0 !== undefined ? { size: c.size0 ?? undefined, size0: undefined } : {}) });
 //응답이 200 이 아니면 본문(백엔드 에러 내용)을 담아 던진다
 const okJson = async (r: Response) => {
   if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 300)}`);
@@ -107,8 +135,26 @@ const post_inpaint = async (path: string, page: string, contents: Content[], src
   form.append("file", await (await fetch(src)).blob(), "image.png");
   form.append("contents", JSON.stringify(contents.map(({ pos, mask_area, mask, bubble_area, bubble_mask }) => ({ pos, mask_area, mask, bubble_area, bubble_mask }))));
   const r = await fetch(`${API}/${path}`, { method: "POST", body: form });
-  if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 300)}`);
+  if (!r.ok) {   //백엔드가 이유(detail)를 보냈으면 그 글만 (12-03, Codex 거절 등)
+    const t = await r.text();
+    let detail = "";
+    try { detail = JSON.parse(t).detail ?? ""; } catch { /* 글이 JSON 이 아님 */ }
+    throw new Error(typeof detail === "string" && detail ? detail : `${r.status} ${t.slice(0, 300)}`);
+  }
   return URL.createObjectURL(await r.blob());
+};
+//Codex 로 효과음 그리기 (12-02, Process/codex_image.py): 상자마다 {png, text, box} 또는 {error}
+type Letter = { png?: string; text?: string; box?: area; error?: string };
+const post_letter = async (page: string, contents: Content[], censor: string | undefined, codex: CodexSet, host: CodexHost) => {
+  const form = new FormData();
+  form.append("codex", JSON.stringify({ host: host.model, effort: host.effort, image: codex.image, quality: codex.quality }));   //맡는 모델 · 생각 수준 · 그림 모델 (12-03, 설정의 효과음 그리기 Codex = Render 톱니바퀴)
+  form.append("file", await (await fetch(page)).blob(), "image.png");
+  if (censor) form.append("censor", await (await fetch(censor)).blob(), "censor.png");   //검열 붓 자리 (12-03)
+  form.append("contents", JSON.stringify(contents.map((c) => ({ id: c.id, pos: c.pos, mask_area: c.mask_area, mask: c.mask, word: c.word, translated: c.translated, group: c.group, dir: c.dir, rotate: c.rotate_set,
+    color: c.color_set || c.look?.color || c.color, stroke: typeof c.stroke_set === "string" ? c.stroke_set : c.stroke ?? undefined }))));
+  const r = await fetch(`${API}/codex_letter`, { method: "POST", body: form });
+  if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 300)}`);
+  return (await r.json()) as Record<string, Letter>;
 };
 
 //번역 요청 여러 개의 결과를 합친다: 성공한 것만 모으고, 실패가 있으면 첫 에러를 돌려준다
@@ -184,7 +230,8 @@ const post_measure = async (page: string, erased: string, contents: Content[]) =
   const form = new FormData();
   form.append("file", await (await fetch(page)).blob(), "image.png");
   form.append("erased", await (await fetch(erased)).blob(), "erased.png");
-  form.append("contents", JSON.stringify(contents.filter((c) => c.sfx).map(({ id, pos, mask_area, word, box_word, translated, group, letter, mask, font_size, angle, sfx }) => ({ id, pos, mask_area, word, box_word, translated, group, letter, mask: letter ? mask : undefined, font_size, angle, sfx }))));
+  //hold = 아직 안 그릴 상자 (Agent detect 뒤 Render 전) → 재지 않는다
+  form.append("contents", JSON.stringify(contents.filter((c) => c.sfx && !c.hold).map(({ id, pos, mask_area, word, box_word, translated, group, letter, mask, font_size, angle, sfx }) => ({ id, pos, mask_area, word, box_word, translated, group, letter, mask: letter ? mask : undefined, font_size, angle, sfx }))));
   const r = await fetch(`${API}/sfx_measure`, { method: "POST", body: form });
   if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 300)}`);
   return (await r.json()) as Record<string, Look>;
@@ -212,9 +259,10 @@ export function Project({
   const detectWhat = useRef<DetectWhat>({ text: true, sfx: false });
   const [processDialog, setProcessDialog] = useState<string[] | null>(null); //열려 있으면 처음 체크할 페이지들
   const scrollRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);   //그림 칸 전체 (스크롤되는 곳 + 그 위에 떠 있는 보기 조절 버튼). 전체 화면은 이것을 띄운다
   const toggleFullscreen = () => {
     if (document.fullscreenElement) document.exitFullscreen();
-    else scrollRef.current?.requestFullscreen();
+    else stageRef.current?.requestFullscreen();
   };
   //처음 열 때(또는 페이지 목록이 바뀌었을 때) 현재 페이지가 목록에 없으면 1페이지를 선택
   useEffect(() => {
@@ -255,7 +303,13 @@ export function Project({
   type View = "original" | "inpainted" | "rendered";
   const [view, setView] = useState<View>("original");
   const [leftOpen, setLeftOpen] = useState(true);   //PAGES 패널 (VS Code 처럼 접으면 가운데가 넓어짐)
-  const [fit, setFit] = useState<"width" | "page">("page"); //기본은 한 화면 맞춤
+  //보기: page = 화면 맞춤(기본, 위쪽 ↔ fit), width = 너비 맞춤(위쪽 ↕ fit), zoom = 보기 조절(그림 칸 오른쪽 아래 버튼의 − · +, Ctrl+휠)로 정한 배율 (12-02)
+  type Fit = "page" | "width" | "zoom";
+  const [fit, setFit] = useState<Fit>("page");
+  const [zoom, setZoom] = useState(1);        //fit 이 zoom 일 때: 그림 1px 이 화면에서 몇 px 인가
+  const [shownScale, setShownScale] = useState(0);   //지금 보이는 배율 (버튼에 % 로 보여 준다)
+  const [viewMenu, setViewMenu] = useState(false);
+  const zoomAt = useRef<{ fx: number; fy: number; x: number; y: number } | null>(null);   //Ctrl+휠: 마우스 아래의 그림 자리가 그대로 마우스 아래에 있게
   const [fullscreen, setFullscreen] = useState(false);
   const windowFullscreen = useRef(false);
   useEffect(() => {
@@ -276,8 +330,9 @@ export function Project({
     const { fontFamily: _f, sfxFontFamily: _s, ...saved } = loadSettings();
     return normalizeSettings({ ...saved, apiKey: loadKey("gemini"), gptKey: loadKey("chatgpt"), claudeKey: loadKey("claude"), openaiKey: loadKey("openai") });
   });
+  useEffect(() => { document.documentElement.classList.toggle("dark", settings.theme === "dark"); }, [settings.theme]);   //화면 모드: 블랙 모드면 html 에 dark 를 붙인다 (색은 index.css)
   const target = translateTarget(settings);
-  const modelName = target.model || settings.provider;
+  const modelName = target.model || (settings.via === "api" ? settings.provider : settings.via);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [needKey, setNeedKey] = useState(false); //번역이 API 키 때문에 실패함 → 설정 창에서 키 칸을 강조
   const inpaintModel = "inpaint_lama";
@@ -295,32 +350,82 @@ export function Project({
     for (const p of project.pages) if (project.erased[p.file]) out[`${API}${p.url}`] = `${API}${project.erased[p.file]}?t=${Date.now()}`;
     return out;
   }); //페이지별로 글자를 지운 이미지 (blob URL 또는 저장된 파일 URL)
+  //검열 붓 (12-03): 쪽마다 가린 자리 PNG (검은 칸 = 가림). 에이전트·Codex 에 그림을 보낼 때 이 자리를 칠해서 보내고, 받은 그림에는 원본을 다시 붙인다 (백엔드)
+  const [censorImgs, setCensorImgs] = useState<{ [page: string]: string }>(() => {
+    const out: Record<string, string> = {};
+    for (const p of project.pages) if (project.censor?.[p.file]) out[`${API}${p.url}`] = `${API}${project.censor[p.file]}?t=${Date.now()}`;
+    return out;
+  });
 
   //자동 저장 (코하루처럼): 상자·번역이 바뀌면 0.8초 뒤 project.json 에 씀. 첫 렌더는 건너뜀
+  const agentBusy = useRef(false);
+  const putState = (pc: PageContents) => {
+    const contents: Record<string, Content[]> = {};
+    for (const [url, c] of Object.entries(pc)) if (fileOf[url]) contents[fileOf[url]] = c;
+    return fetch(`${API}/projects/${encodeURIComponent(name)}/state`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ contents }) });
+  };
   const firstSave = useRef(true);
   useEffect(() => {
     if (firstSave.current) { firstSave.current = false; return; }
     const id = window.setTimeout(() => {
-      const contents: Record<string, Content[]> = {};
-      for (const [url, c] of Object.entries(pageContents)) if (fileOf[url]) contents[fileOf[url]] = c;
-      fetch(`${API}/projects/${encodeURIComponent(name)}/state`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ contents }),
-      }).catch(() => {});
+      if (!agentBusy.current) putState(pageContents).catch(() => {});   //채팅의 Claude Code 가 일하는 동안은 저장하지 않는다 (그쪽이 고친 것을 화면의 옛 값으로 덮어쓰지 않게)
     }, 800);
     return () => window.clearTimeout(id);
   }, [pageContents, fileOf, name]);
 
+  //채팅 (CHAT 칸, 12-01): Claude Code 가 도구로 project.json 을 직접 고친다. 화면은 그동안 자동 저장을 멈추고, 도구가 고칠 때마다 그 쪽을 파일에서 다시 불러온다
+  const [rightTab, setRightTab] = useState<"text" | "chat">("text");
+  const openChat = useCallback(() => setRightTab("chat"), []);
+  //Agent detect (12-02): 고른 상자 옆 버튼 → CHAT 을 열고 에이전트에게 그 상자의 글을 읽어 원문·번역을 채우게 한다
+  const [chatAsk, setChatAsk] = useState<{ text: string; key: number; look?: number[] } | null>(null);
+  const [agentMenu, setAgentMenu] = useState(false);
+  const agentDetect = (page: number, ids: number[]) => {
+    setRightOpen(true);
+    setRightTab("chat");
+    setAgentMenu(false);
+    setChatAsk({ key: Date.now(), look: ids, text: `Agent detect: read the lettering in box ${ids.join(", ")} on page ${page} and fill in the source text and the translation.` });
+  };
+  const latestContents = useRef(pageContents);
+  latestContents.current = pageContents;
+  const chatStart = async () => {   //보내기 전: 화면의 값을 파일에 써 두고 자동 저장을 멈춘다
+    agentBusy.current = true;
+    await putState(latestContents.current).catch(() => {});
+  };
+  //파일에서 다시 불러온다. page(1부터)를 주면 그 쪽만, 안 주면 모든 쪽의 상자. pictures = 지운 그림도 새로 받을 쪽들
+  const reloadPages = async (page: number | undefined, pictures: number[]) => {
+    const d: ProjectDetail = await fetch(`${API}/projects/${encodeURIComponent(name)}`).then(okJson);
+    const urls = page ? pages.slice(page - 1, page) : pages;
+    setPageContents((prev) => {
+      const next = { ...prev };
+      for (const u of urls) { const c = d.contents[fileOf[u]]; if (c) next[u] = c; else delete next[u]; }
+      return next;
+    });
+    if (pictures.length) setInpaintedImgs((prev) => {
+      const next = { ...prev };
+      for (const u of pictures.map((p) => pages[p - 1]).filter(Boolean)) {
+        if (prev[u]?.startsWith("blob:")) URL.revokeObjectURL(prev[u]);
+        const e = d.erased[fileOf[u]];
+        if (e) next[u] = `${API}${e}?t=${Date.now()}`; else delete next[u];
+      }
+      return next;
+    });
+  };
+  const chatTool = (ev: ChatTool) => reloadPages(ev.page, ev.picture && ev.page ? [ev.page] : []).catch(() => {});
+  const chatEnd = async (pictures: number[]) => {   //끝: 한 번 더 전부 맞추고 자동 저장을 다시 켠다
+    try { await reloadPages(undefined, pictures); } finally { agentBusy.current = false; }
+  };
+
   //지운 그림 저장/삭제 (PNG 파일로). 저장 못 해도 화면에는 지장 없다
   const erasedUrl = (page: string) => fileOf[page] && `${API}/projects/${encodeURIComponent(name)}/erased/${encodeURIComponent(fileOf[page])}`;
+  //저장 중인 것이 있으면 지우기는 그 뒤에 (12-03: 마지막 상자를 Delete 하면 되돌린 그림 저장 직후에 지운 그림을 버린다)
+  const erasedIO = useRef<{ [page: string]: Promise<unknown> }>({});
   const saveErased = async (page: string, url: string) => {
     const at = erasedUrl(page);
-    if (at) await fetch(at, { method: "PUT", body: await (await fetch(url)).blob(), headers: { "Content-Type": "image/png" } }).catch(() => {});
+    if (at) await (erasedIO.current[page] = (async () => fetch(at, { method: "PUT", body: await (await fetch(url)).blob(), headers: { "Content-Type": "image/png" } }))().catch(() => {}));
   };
   const deleteErased = (page: string) => {
     const at = erasedUrl(page);
-    if (at) fetch(at, { method: "DELETE" }).catch(() => {});
+    if (at) erasedIO.current[page] = (erasedIO.current[page] ?? Promise.resolve()).then(() => fetch(at, { method: "DELETE" })).catch(() => {});
   };
 
   //렌더 폰트. 기본은 시스템 Malgun Gothic, 나머지는 백엔드(/fonts)가 주는 koharu 내장 폰트
@@ -334,16 +439,15 @@ export function Project({
   const langFonts = useMemo(() => (langSet ? langSet.fonts.flatMap((n) => allFont.filter((f) => f.family === n)) : allFont), [langSet, allFont]);
   const langDefault = useMemo<FontChoice>(() => (langSet ? langFonts.find((f) => f.family === langSet.dialogue) ?? { family: langSet.dialogue } : DEFAULT_FONT), [langSet, langFonts]);   //그 언어의 대사 기본 폰트 (한국어는 시스템 Malgun Gothic)
   const langFontChoices = useMemo(() => (langFonts.includes(langDefault) ? langFonts : [langDefault, ...langFonts]), [langFonts, langDefault]);
-  const sfxFontChoices = useMemo(() => [AUTO_SFX_FONT, ...langFonts], [langFonts]);
-  //효과음 폰트 (상자에 폰트가 없을 때): 설정의 효과음 폰트. Auto 면 글자 크기(look.cap) ÷ 페이지 폭 ≥ 5% 면 큰 글씨 폰트, 아니면 작은 글씨 폰트
+  //효과음 폰트 (상자에 폰트가 없을 때): 설정의 효과음 폰트. Auto 면 글자 크기(look.cap) ÷ 페이지 폭으로 대·중·소를 나눠 (sizeClass) 설정의 그 크기 폰트. 비어 있으면 언어 기본값 (대 = 큰 글씨, 중·소 = 작은 글씨)
   //크기를 모르는 옛 상자는 한국어 Jua, 다른 언어는 작은 글씨 폰트 (Jua 에는 그 언어 글자가 없다)
   const withSfxFont = (cs: Content[], pageW: number) => {
-    const big = settings.sfxBig || langSet?.big, small = settings.sfxSmall || langSet?.small;
+    const fontOf = (z: SizeClass) => settings.renderFont[z] || (z === "large" ? langSet?.big : langSet?.small);
+    const big = fontOf("large"), small = fontOf("small");
     const base = (fontSets?.languages[settings.target] ?? "ko") === "ko" ? "Jua" : small ?? "Jua";
     const pick = (c: Content) => {
-      if (sfxFont.family !== AUTO_SFX_FONT.family) return sfxFont.family;
       const size = c.look?.cap ?? c.font_size;
-      return size && pageW && big && small ? (size / pageW >= 0.05 ? big : small) : base;
+      return size && pageW && big && small ? fontOf(sizeClass(size, pageW)) ?? small : base;
     };
     return cs.map((c) => (c.sfx && !c.font ? { ...c, font: pick(c) } : c));
   };
@@ -356,7 +460,7 @@ export function Project({
     if (!langFontChoices.some((f) => f.family === font.family)) set_font(langDefault);
     if (sfxFont.family !== AUTO_SFX_FONT.family && !langFonts.some((f) => f.family === sfxFont.family)) setSfxFont(AUTO_SFX_FONT);
     const gone = (n: string) => !!n && !langFonts.some((f) => f.family === n);   //Auto 의 큰 글씨·작은 글씨로 고른 폰트가 새 언어 묶음에 없으면 언어 기본값으로
-    if (gone(settings.sfxBig) || gone(settings.sfxSmall)) setSettings((s) => ({ ...s, sfxBig: gone(s.sfxBig) ? "" : s.sfxBig, sfxSmall: gone(s.sfxSmall) ? "" : s.sfxSmall }));
+    if (SIZES.some((z) => gone(settings.renderFont[z]))) setSettings((s) => ({ ...s, renderFont: { large: gone(s.renderFont.large) ? "" : s.renderFont.large, small: gone(s.renderFont.small) ? "" : s.renderFont.small } }));
   }, [langSet, allFont, langFontChoices, font.family, sfxFont.family]);
   //설정·글꼴을 바꿀 때마다 localStorage 에. 글꼴 목록이 오면 저장해 둔 글꼴을 다시 고른다
   useEffect(() => saveSettings(settings, font.family, sfxFont.family), [settings, font.family, sfxFont.family]);
@@ -453,7 +557,7 @@ const handle_detect = async (page=selectedPage!)=>{
   //사용자가 그린 상자가 이긴다: 같은 종류(대사/효과음)의 사용자 상자 안에 대부분 들어가는 탐지 상자는 버린다
   //(종류가 다르면 남긴다. 큰 효과음 상자 안의 말풍선 대사 등)
   const detected = found.filter((d) => !mine.some((u) => !!u.sfx === !!d.sfx && inside(d.pos, u.pos))).map((d, i) => ({ ...d, id: i }));
-  const users = mine.map((c, i) => ({ ...c, id: detected.length + i, word: "", translated: undefined }));
+  const users = mine.map((c, i) => (c.agent ? { ...c, id: detected.length + i } : { ...c, id: detected.length + i, word: "", translated: undefined }));   //Agent detect 한 상자는 원문·번역을 남긴다
   const contents = [...detected, ...users];
   setPageContents((prev)=>({...prev,[page]:contents}))
   return contents
@@ -461,9 +565,14 @@ const handle_detect = async (page=selectedPage!)=>{
 
 //OCR: 페이지의 상자 전부(탐지 + ＋)를 읽는다. 원문·지우기 마스크·글자 크기·색·기울기가 채워진다
 //boxes 만 읽어서 돌려준다 (화면에는 안 넣음). 손으로 정한 서식(글자색·테두리·폰트·크기)은 다시 읽어도 남긴다 (11-27)
-const read_boxes = async (page: string, boxes: Content[]) => {
-  if (!boxes.length) return boxes;
-  const res: Content[] = await post_image("ocr", page, boxes.map(({ id, pos, bubble, bubble_area, bubble_mask, user, sfx, group, order }) => ({ id, pos, bubble, bubble_area, bubble_mask, user, sfx, group, order })) as Content[], { ocr: settings.ocr });
+//Agent detect 한 상자 (12-03): OCR 은 안 하고(에이전트가 읽은 원문을 보낸다) 마스크(효과음 = SAM 2.1)·색·크기만 다른 상자처럼 잰다. 번역은 그대로 둔다
+const read_boxes = async (page: string, all: Content[]) => {
+  const agent = new Map(all.filter((c) => c.agent && c.word).map((c) => [c.id, c]));
+  const res = await read_ocr(page, all);
+  return res.map((c) => { const a = agent.get(c.id); return a ? { ...c, word: a.word, translated: a.translated, agent: true, ...(a.hold && { hold: true }) } : c; });
+};
+const read_ocr = async (page: string, boxes: Content[]) => {
+  const res: Content[] = await post_image("ocr", page, boxes.map(({ id, pos, bubble, bubble_area, bubble_mask, user, sfx, group, order, agent, word }) => ({ id, pos, bubble, bubble_area, bubble_mask, user, sfx, group, order, ...(agent && { agent, word }) })) as Content[], { ocr: settings.ocr });
   const style = new Map(boxes.map(({ id, color_set, stroke_set, edge_set, font, size, move }) => [id, { ...(color_set !== undefined && { color_set }), ...(stroke_set !== undefined && { stroke_set }), ...(edge_set !== undefined && { edge_set }), ...(font !== undefined && { font }), ...(size !== undefined && { size }), ...(move !== undefined && { move }) }]));
   return res.map((c) => ({ ...c, ...style.get(c.id) }));
 };
@@ -510,21 +619,21 @@ const handle_translate_pages = async (targets: string[]) => {
     const detected = targets.filter((page) => pageContents[page]);
     const lines = detected.flatMap((page, pi) => pageContents[page].filter((c) => c.word).map((c) => ({ id: gid(pi, c.id), word: c.word })));
 
-    const wanted = settings.calls === "auto" ? Math.ceil(detected.length / PAGES_PER_CALL) : settings.calls;
+    const wanted = Math.ceil(detected.length / Math.max(1, settings.pagesPerCall));   //요청 한 번에 설정의 쪽 수만큼
     const calls = Math.max(1, Math.min(wanted, lines.length));
     const size = Math.ceil(lines.length / calls);
     const parts = Array.from({ length: calls }, (_, k) => lines.slice(k * size, (k + 1) * size)).filter((p) => p.length);
 
     let arrived = 0;
     setCallBar(parts.map(() => false));
-    setProgress(`TRANSLATE 0/${parts.length} (${modelName})`);
+    setProgress(`Translating 0/${parts.length} (${modelName})...`);
     //요청 하나가 실패해도 성공한 요청의 번역은 넣고, 에러는 그 뒤에 알린다
     let merged: { translations: Record<string, string>; error: unknown };
     try {
       merged = settle(await Promise.allSettled(parts.map((part, k) => translate(part).then((r) => {
         arrived++;
         setCallBar((bar) => bar && bar.map((v, j) => v || j === k));
-        setProgress(`TRANSLATE ${arrived}/${parts.length} (${modelName})`);
+        setProgress(`Translating ${arrived}/${parts.length} (${modelName})...`);
         return r;
       }))));
     } finally {
@@ -539,13 +648,29 @@ const handle_translate_pages = async (targets: string[]) => {
     for (const page of detected) await ensureLooks(page, done[page]);
     if (merged.error) throw merged.error;
 }
-
-const handle_inpaint=async(inpaint_model:string=inpaintModel,page=selectedPage!, target?:Content[], base?:string)=>{
+//설정의 효과음 그리기가 Codex 인 효과음인가 (12-02). 지우기 전·후에 같은 답이 나오게 OCR 이 잰 글자 크기를 먼저 본다 (look 은 지운 뒤에 잰다)
+const codexDraws = (c: Content, pageW: number) => !!c.sfx && settings.renderBy[sizeClass(c.font_size ?? c.look?.cap, pageW)] === "codex";
+const handle_inpaint=async(inpaint_model:string=inpaintModel,page=selectedPage!, target?:Content[], base?:string, model: "lama" | "flux" = settings.inpaintWith)=>{
     const contents = target ?? pageContents[page];
     if (!contents || !contents.length)return;
     await prepareModels();
-    if (settings.inpaint === "flux") await prepareFlux();
-    const image = await post_inpaint(inpaint_model,page,contents,base,settings.inpaint);
+    //설정에서 고른 지우기 모델 하나로 지운다 (12-03, 크기별로 나누던 것을 합침). model = 지우기 붓은 붓 옆에서 고른 모델
+    //효과음 그리기가 Codex 인 효과음은 지우지 않는다 (12-02: Codex 가 원본 상자를 받아 지우기·그리기를 한 번에 한다)
+    const pageW = (await loadImage(page)).naturalWidth;
+    const groups: { lama: Content[]; flux: Content[] } = { lama: [], flux: [] };
+    for (const c of contents) {
+      if (codexDraws(c, pageW)) continue;
+      groups[model].push(c);
+    }
+    let image = base;
+    if (groups.lama.length) image = await post_inpaint(inpaint_model, page, groups.lama, image, "lama");
+    if (groups.flux.length) {
+      await prepareFlux();
+      const first = image;
+      image = await post_inpaint(inpaint_model, page, groups.flux, first, "flux");
+      if (first && first !== base && first.startsWith("blob:")) URL.revokeObjectURL(first);
+    }
+    if (!image) return;
     setErased(page, image);
     return image;
 }
@@ -561,7 +686,7 @@ const setErased = (page: string, image: string) => {
   //돌려주는 것: 잰 값을 넣은 상자들 (잴 것이 없으면 받은 그대로)
   const measuring = useRef<{ [page: string]: Promise<Content[] | undefined> }>({});
   const ensureLooks = async (page: string, contents = pageContents[page], erased = inpaintedImgs[page]): Promise<Content[] | undefined> => {
-    if (!contents || !erased || !contents.some((c) => c.sfx && c.translated?.trim() && c.look?.k !== lookKey(c))) return contents;
+    if (!contents || !erased || !contents.some((c) => c.sfx && !c.hold && c.translated?.trim() && c.look?.k !== lookKey(c))) return contents;
     return (measuring.current[page] ??= (async () => {
       try {
         await prepareModels();
@@ -581,7 +706,7 @@ const setErased = (page: string, image: string) => {
     await prepareModels();
     await prepareOcr();
     await prepareLocal();
-    const per = settings.calls === "auto" ? PAGES_PER_CALL : Math.ceil(targets.length / settings.calls);
+    const per = Math.max(1, settings.pagesPerCall);   //번역 요청 한 번에 보내는 쪽 수 (설정, 기본 30)
 
     const detected:PageContents={};
     const requests:Promise<Record<string,string>>[] = [];
@@ -608,7 +733,7 @@ const setErased = (page: string, image: string) => {
             reused.add(page);
         } else if (prev && unread.length < prev.length && sameKind && inpaintedImgs[page]) {
             //전에 처리한 쪽에 안 읽은 상자가 있다 → 그 상자만 읽고, 지운 그림 위에 그 자리만 더 지우고, 그 상자만 번역한다 (11-27. 전에는 쪽 전체를 처음부터 다시 했고 다른 상자의 색·크기가 사라졌다)
-            setProgress(`OCR ${page_num+1}/${targets.length}`);
+            setProgress(`Reading ${page_num+1}/${targets.length}...`);
             const old = new Map(prev.filter((c) => !unread.includes(c) && c.word && c.translated).map((c) => [c.word, c.groupText ?? c.translated]));   //원문이 같으면 전 번역을 옮겨서 다시 번역하지 않는다
             const read = applyTranslations(await read_boxes(page, unread), (c) => old.get(c.word));
             //사용자가 그린 상자가 이긴다: 새로 그린 상자 안에 대부분 들어가는 같은 종류의 탐지 상자는 뺀다 (handle_detect 와 같은 규칙)
@@ -618,9 +743,10 @@ const setErased = (page: string, image: string) => {
             added[page] = read;
             setPageContents((p) => ({ ...p, [page]: detected[page] }));
         } else {
-            setProgress(`DETECT ${page_num+1}/${targets.length}`);
+            setProgress(`Detecting ${page_num+1}/${targets.length}...`);
             const old = new Map((prev ?? []).filter((c) => c.word && c.translated).map((c) => [c.word, c.groupText ?? c.translated]));   //원문이 같으면 전 번역을 옮겨서 다시 번역하지 않는다
-            const read = await handle_ocr(page, await handle_detect(page));
+            const found = await handle_detect(page);
+            const read = await handle_ocr(page, found);
             detected[page] = applyTranslations(read, (c) => (c.translated ? undefined : old.get(c.word)));
         }
         if (page_num + 1 - start >= per || page_num + 1 === targets.length) send(page_num + 1);
@@ -629,7 +755,7 @@ const setErased = (page: string, image: string) => {
 
     for (const [i, page] of targets.entries()) {
       if (reused.has(page) && inpaintedImgs[page]) continue;
-      setProgress(`INPAINT ${i + 1}/${targets.length} `);
+      setProgress(`Inpainting ${i + 1}/${targets.length}...`);
       erasedNow[page] = added[page] ? await handle_inpaint(inpaintModel, page, added[page], inpaintedImgs[page]) : await handle_inpaint(inpaintModel, page, detected[page]);
     }
 
@@ -637,17 +763,32 @@ const setErased = (page: string, image: string) => {
     const { translations, error } = await translating;
     const done: PageContents = {};
     for (const [pi, page] of targets.entries()) {
-      done[page] = applyTranslations(detected[page], (c) => translations[gid(pi, c.id)]);
+      done[page] = applyTranslations(detected[page], (c) => translations[gid(pi, c.id)]).map(({ hold, ...c }) => c);   //Agent detect 상자도 이제 그린다 (hold 뗌)
     }
     setPageContents((prev) => ({ ...prev, ...done }));
     for (const [i, page] of targets.entries()) {
       if (!sfxTargets(done[page]).length) continue;
-      setProgress(`RENDER ${i + 1}/${targets.length}`);
+      setProgress(`Rendering ${i + 1}/${targets.length}...`);
       await ensureLooks(page, done[page], erasedNow[page] ?? inpaintedImgs[page]);
+    }
+    //설정의 효과음 그리기에서 Codex 를 고른 크기의 효과음은 Codex 가 원본 상자에서 지우기·그리기를 한 번에 한다 (12-02). 같은 번역문으로 이미 그린 것은 다시 안 그린다
+    //모든 쪽을 한꺼번에 보낸다. 동시에 도는 수는 백엔드가 32개로 막는다
+    const codexJobs: [string, Content[]][] = [];
+    for (const page of targets) {
+      const pageW = (await loadImage(page)).naturalWidth;
+      const want = sfxTargets(done[page]).filter((c) => codexDraws(c, pageW) && c.art?.text !== c.translated);
+      if (want.length) codexJobs.push([page, want]);
+    }
+    let codexFailed = 0;
+    if (codexJobs.length) {
+      const total = codexJobs.reduce((n, [, cs]) => n + cs.length, 0);
+      setProgress(`Rendering ${total} sound effects with Codex...`);
+      const drawn = await Promise.all(codexJobs.map(([page, cs]) => codexLetter(page, cs).catch(() => 0)));
+      codexFailed = total - drawn.reduce((a, b) => a + b, 0);
     }
     setView("rendered");
     if (error) throw error;
-    setProgress(`Done · ${targets.length} pages`);
+    setProgress(`Done · ${targets.length} pages${codexFailed ? ` · Codex failed ${codexFailed} (see app log)` : ""}`);
 
     
 }
@@ -658,10 +799,38 @@ const setErased = (page: string, image: string) => {
     if (!page) return;
     setPageContents((prev) => ({ ...prev, [page]: ungroup(prev[page] ?? [], id, true).filter((c) => c.id !== id) }));
   }, [selectedPage]);
+  //도구 (12-02, 당근처럼 그림 칸 왼쪽의 세로 줄. 예전에는 위쪽 ＋ 버튼을 눌러야 나왔다): 고르기(기본) · 손바닥 · 영역 추가 · 휴지통 · 잇기 · 지우기 붓
+  //  addingBox = 영역 도구(추가·휴지통·잇기·붓) 중 하나를 쓰는 중, hand = 손바닥 도구(끌어서 그림을 옮긴다). 둘 다 아니면 고르기
+  const [hand, setHand] = useState(false);
+  const pan = useRef<{ x: number; y: number; sl: number; st: number } | null>(null);
+  const onPanDown = (e: React.PointerEvent) => {   //캡처 단계에서 받아 그림 위의 글자 끌기 등 다른 일이 시작되지 않게 한다
+    const s = scrollRef.current;
+    if (!hand || !s || e.button !== 0) return;
+    const r = s.getBoundingClientRect();
+    if (e.clientX > r.left + s.clientWidth || e.clientY > r.top + s.clientHeight || (e.target as Element).closest("button")) return;   //스크롤 막대와 위쪽 버튼은 그대로 쓴다
+    e.stopPropagation();
+    e.preventDefault();
+    pan.current = { x: e.clientX, y: e.clientY, sl: s.scrollLeft, st: s.scrollTop };
+    s.setPointerCapture(e.pointerId);
+  };
+  const onPanMove = (e: React.PointerEvent) => {
+    const p = pan.current, s = scrollRef.current;
+    if (!p || !s) return;
+    s.scrollLeft = p.sl - (e.clientX - p.x);
+    s.scrollTop = p.st - (e.clientY - p.y);
+  };
+  const onPanUp = (e: React.PointerEvent) => {
+    if (!pan.current) return;
+    pan.current = null;
+    scrollRef.current?.releasePointerCapture(e.pointerId);
+  };
   const [addingBox, setAddingBox] = useState(false);
-  const [addTool, setAddTool] = useState<"rect" | "trash" | "link" | "brush">("rect"); //사각형 드래그 / 상자 누르면 삭제 / 상자 잇기 / 칠해서 지우기
+  const [addTool, setAddTool] = useState<"rect" | "trash" | "link" | "brush" | "censor">("rect"); //사각형 드래그 / 상자 누르면 삭제 / 상자 잇기 / 칠해서 지우기 / 칠해서 가리기(검열 붓, 12-03)
+  const [censorHide, setCensorHide] = useState(true);   //검열 붓: true = 가리기, false = 가린 것 걷어 내기
   const [brush, setBrush] = useState(30); //지우기 붓 굵기 (이미지 px)
-  //이 쪽의 상자를 전부 없앤다. 지운 그림·효과음 그림도 같이 버려서 쪽이 원본으로 돌아간다
+  const [toolsOpen, setToolsOpen] = useState(true);   //도구 줄 숨기기 (줄 맨 아래의 ‹). 숨기면 › 하나만 남는다
+  //못 찾은 글자 찾기(Find missed) 버튼은 없앴다 (12-02. CHAT 의 "탐지누락 확인"이 대신한다)
+  //이 쪽을 원본 그림으로 되돌린다 (도구 줄의 둥근 화살표): 상자를 전부 없애고 지운 그림·효과음 그림도 같이 버린다
   const clearBoxes = () => {
     const page = selectedPage;
     if (!page) return;
@@ -673,41 +842,108 @@ const setErased = (page: string, image: string) => {
       return next;
     });
     deleteErased(page);
-    setProgress("Removed all boxes on this page");
+    setProgress("This page is back to the original image");
   };
-  //원상복구(TEXT 패널의 Restore 버튼): 상자가 지운 자리를 원본으로 되돌리고 상자(번역)를 뺀다 → 그 자리는 다시 원문
+  //Delete 로 상자를 다 빼면 (12-03): 그 쪽의 지운 그림을 버리고 원본으로 (Erased 보기로 못 간다). 붓으로만 지운 쪽처럼 Delete 없이 상자가 없는 쪽은 그대로
+  const deletedOn = useRef(new Set<string>());
+  useEffect(() => {
+    for (const page of deletedOn.current) {
+      if ((pageContents[page] ?? []).length) continue;
+      deletedOn.current.delete(page);
+      if (!inpaintedImgs[page]) continue;
+      setInpaintedImgs((prev) => {
+        if (prev[page]?.startsWith("blob:")) URL.revokeObjectURL(prev[page]);
+        const next = { ...prev };
+        delete next[page];
+        return next;
+      });
+      deleteErased(page);
+      if (page === selectedPage) setView("original");
+    }
+  }, [pageContents]);
+  //원상복구: 상자가 지운 자리를 원본으로 되돌리고 상자(번역)를 뺀다 → 그 자리는 다시 원문 (deleteBox 가 부른다)
   const restoreBox = async (id: number) => {
     const page = selectedPage, c = page ? pageContents[page]?.find((x) => x.id === id) : undefined;
     if (!page || !c) return;
     try {
       const erased = inpaintedImgs[page];
-      if (erased) setErased(page, await post_pair("restore", page, erased, [{ pos: c.pos, mask_area: c.mask_area, mask: c.mask }]));
+      if (erased) {
+        await prepareModels();   //앱을 켠 뒤 처음이면 모델을 먼저 올린다 (안 하면 409 "AI models are not installed yet", 12-03)
+        setErased(page, await post_pair("restore", page, erased, [{ pos: c.pos, mask_area: c.mask_area, mask: c.mask }]));
+      }
       removeBox(id);
     } catch (e) { setProgress(`Restore error: ${(e as Error).message}`); }
   };
-  //고급 지우기 (TEXT 패널의 Advanced erase 버튼, 11-27): 고른 상자를 FLUX.3 Klein 으로 다시 지운다. 설정의 지우기 모델이 LaMa 여도 FLUX 로
+  //TEXT 칸의 Delete 와 + 도구의 휴지통 (12-01. 예전의 Reset 과 합침): 이미 지운 상자(마스크가 있음)는 그 자리를 원본 그림으로 되돌리고 상자를 뺀다. 아직 안 읽은 상자는 지운 것이 없으니 상자만 뺀다
+  //wiped = Erase 버튼으로 지운 상자 (12-03, PROCESS 전에도 지울 수 있게 되어 마스크 없이 지운 상자가 생겼다)
+  const deleteBox = (id: number) => {
+    const c = selectedPage ? pageContents[selectedPage]?.find((x) => x.id === id) : undefined;
+    if (selectedPage) deletedOn.current.add(selectedPage);
+    if (c?.mask || c?.wiped) void restoreBox(id); else removeBox(id);
+  };
+  //다시 지우기 (TEXT 패널의 Erase 버튼. 예전 이름 Advanced erase, 11-27): 고른 상자를 버튼 옆 톱니바퀴에서 고른 모델(settings.eraseWith: LaMa 또는 FLUX)로 다시 지운다 (Codex 는 12-03 에 뺌)
+  const saveNow = (patch: Partial<AppSettings>) => {   //톱니바퀴에서 고른 값은 바로 저장한다 (설정 창을 안 거친다)
+    setSettings((s) => ({ ...s, ...patch }));
+    if (savedText) { const file = { ...JSON.parse(savedText), ...patch }; postSaved(file).then(() => setSavedText(JSON.stringify(file))).catch(() => {}); }
+  };
   //상자마다: 그 자리를 원본으로 되돌리고(/restore) → 그 상자만 FLUX 로 지운다. 상자를 쪼개지 않게 조각을 크게(2048) 준다
   const advancedErase = async (ids: number[]) => {
     const page = selectedPage;
     const boxes = (page ? pageContents[page] ?? [] : []).filter((c) => ids.includes(c.id));
-    let erased = page ? inpaintedImgs[page] : undefined;
     if (!page || !boxes.length) return;
-    if (!erased) return setProgress("Advanced erase: run PROCESS on this page first");
+    let erased = inpaintedImgs[page] ?? page;   //아직 지운 그림이 없으면(PROCESS 전, 12-03) 원본에서 지운다
+    const model = settings.eraseWith;
     try {
       await prepareModels();
-      await prepareFlux();
+      if (model === "flux") await prepareFlux();
       for (const [i, c] of boxes.entries()) {
-        setProgress(`ADVANCED ERASE ${i + 1}/${boxes.length}`);
+        setProgress(`Erasing ${i + 1}/${boxes.length}...`);
         const restored = await post_pair("restore", page, erased, [{ pos: c.pos, mask_area: c.mask_area, mask: c.mask }]);
-        const image = await post_inpaint(inpaintModel, page, [c], restored, "flux", 2048);
+        const image = await post_inpaint(inpaintModel, page, [c], restored, model, model === "flux" ? 2048 : undefined);
         URL.revokeObjectURL(restored);
         setErased(page, image);
         erased = image;
+        editMany([c.id], { wiped: true });
       }
-      setProgress(`Advanced erase done · ${boxes.length}`);
-    } catch (e) { setProgress(`Advanced erase error: ${(e as Error).message}`); }
+      setProgress(`Erase done · ${boxes.length}`);
+    } catch (e) { setProgress(`Erase error: ${(e as Error).message}`); }
   };
   //붓으로 칠한 자리를 LaMa 로 지운다 (지운 이미지가 있으면 그 위에, 없으면 원본에)
+  //검열 붓 한 획 (12-03): 그 쪽의 가린 자리 그림(쪽 크기)에 칠하거나(가리기) 걷어 내고(지우개) 저장한다. 다 걷어 내면 파일을 지운다
+  const censorStroke = async (page: string, path: [number, number][]) => {
+    const cv = document.createElement("canvas");
+    cv.width = imgSize[0]; cv.height = imgSize[1];
+    const g = cv.getContext("2d")!;
+    if (censorImgs[page]) g.drawImage(await loadImage(censorImgs[page]), 0, 0, cv.width, cv.height);
+    g.globalCompositeOperation = censorHide ? "source-over" : "destination-out";
+    g.strokeStyle = "#000"; g.lineWidth = brush; g.lineCap = "round"; g.lineJoin = "round";
+    g.beginPath();
+    path.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)));
+    if (path.length === 1) g.lineTo(path[0][0] + 0.1, path[0][1]);
+    g.stroke();
+    const d = g.getImageData(0, 0, cv.width, cv.height).data;
+    let any = false;
+    for (let i = 3; i < d.length; i += 4) if (d[i]) { any = true; break; }
+    const at = fileOf[page] && `${API}/projects/${encodeURIComponent(name)}/censor/${encodeURIComponent(fileOf[page])}`;
+    const blob = any ? await new Promise<Blob>((ok) => cv.toBlob((b) => ok(b!), "image/png")) : null;
+    setCensorImgs((prev) => {
+      if (prev[page]?.startsWith("blob:")) URL.revokeObjectURL(prev[page]);
+      const next = { ...prev };
+      if (blob) next[page] = URL.createObjectURL(blob); else delete next[page];
+      return next;
+    });
+    if (at) await fetch(at, blob ? { method: "PUT", body: blob, headers: { "Content-Type": "image/png" } } : { method: "DELETE" }).catch(() => {});
+  };
+  //검열 Clear (12-03): 그 쪽의 가린 자리를 모두 걷어 내고 파일을 지운다
+  const censorClear = async (page: string) => {
+    setCensorImgs((prev) => {
+      if (prev[page]?.startsWith("blob:")) URL.revokeObjectURL(prev[page]);
+      const next = { ...prev };
+      delete next[page];
+      return next;
+    });
+    if (fileOf[page]) await fetch(`${API}/projects/${encodeURIComponent(name)}/censor/${encodeURIComponent(fileOf[page])}`, { method: "DELETE" }).catch(() => {});
+  };
   const eraseStroke = async (page: string, path: [number, number][]) => {
     const r = brush / 2, xs = path.map((q) => q[0]), ys = path.map((q) => q[1]);
     const x1 = Math.max(0, Math.floor(Math.min(...xs) - r)), y1 = Math.max(0, Math.floor(Math.min(...ys) - r));
@@ -725,7 +961,7 @@ const setErased = (page: string, image: string) => {
     const area: area = [x1, y1, x2, y2];
     setProgress("Erasing...");
     try {
-      await handle_inpaint(inpaintModel, page, [{ id: -1, pos: area, mask_area: area, mask: cv.toDataURL("image/png").split(",")[1], word: "", page: 1, bubble: null }], inpaintedImgs[page]);
+      await handle_inpaint(inpaintModel, page, [{ id: -1, pos: area, mask_area: area, mask: cv.toDataURL("image/png").split(",")[1], word: "", page: 1, bubble: null }], inpaintedImgs[page], settings.brushWith);
       if (view === "original") setView("inpainted");
       setProgress("Erased");
     } catch (e) { setProgress(`Erase error: ${(e as Error).message}`); }
@@ -789,27 +1025,27 @@ const setErased = (page: string, image: string) => {
   const onAddDown = (e: React.PointerEvent) => {
     if (e.button !== 0 || !selectedPage) return;
     const at = toImg(e);
-    if (addTool === "trash") {   //누른 자리에 있는 상자 중 가장 작은 것을 지운다
+    if (addTool === "trash") {   //누른 자리에 있는 상자 중 가장 작은 것을 없앤다. 이미 지운 상자(마스크가 있음)는 그 자리를 원본 그림으로 되돌린다 (12-01. 아직 안 읽은 상자는 지운 것이 없으니 상자만 뺀다)
       const hit = (pageContents[selectedPage] ?? []).filter((c) => at[0] >= c.pos[0] && at[0] <= c.pos[2] && at[1] >= c.pos[1] && at[1] <= c.pos[3])
         .sort((a, b) => (a.pos[2] - a.pos[0]) * (a.pos[3] - a.pos[1]) - (b.pos[2] - b.pos[0]) * (b.pos[3] - b.pos[1]))[0];
-      if (hit) removeBox(hit.id);
+      if (hit) deleteBox(hit.id);
       return;
     }
     (e.currentTarget as Element).setPointerCapture(e.pointerId);
     addStart.current = at;
-    if (addTool === "brush") setPenPath([at]);
+    if (addTool === "brush" || addTool === "censor") setPenPath([at]);
     else setAddRect([...at, ...at] as [number, number, number, number]);
   };
   const onAddMove = (e: React.PointerEvent) => {
     if (!addStart.current) return;
     const [x, y] = toImg(e), [sx, sy] = addStart.current;
-    if (addTool === "brush") setPenPath((p) => [...p, [x, y]]);
+    if (addTool === "brush" || addTool === "censor") setPenPath((p) => [...p, [x, y]]);
     else setAddRect([Math.min(sx, x), Math.min(sy, y), Math.max(sx, x), Math.max(sy, y)]);
   };
   const onAddUp = () => {
     const page = selectedPage;
-    if (addTool === "brush") {
-      if (addStart.current && page && penPath.length) void eraseStroke(page, penPath);
+    if (addTool === "brush" || addTool === "censor") {
+      if (addStart.current && page && penPath.length) void (addTool === "censor" ? censorStroke(page, penPath) : eraseStroke(page, penPath));
       addStart.current = null;
       setPenPath([]);
       return;
@@ -819,11 +1055,9 @@ const setErased = (page: string, image: string) => {
     setAddRect(null);
     setPenPath([]);
     if (!r || !page || r[2] - r[0] < 4 || r[3] - r[1] < 4) return;
-    setPageContents((prev) => {
-      const cur = prev[page] ?? [];
-      const id = cur.reduce((m, x) => Math.max(m, x.id), -1) + 1;
-      return { ...prev, [page]: [...cur, { id, pos: r, word: "", page: 1, bubble: null, user: true, sfx: true }] };   //그린 상자는 처음엔 Auto(효과음 모델)
-    });
+    const id = (pageContents[page] ?? []).reduce((m, x) => Math.max(m, x.id), -1) + 1;
+    setPageContents((prev) => ({ ...prev, [page]: [...(prev[page] ?? []), { id, pos: r, word: "", page: 1, bubble: null, user: true, sfx: true }] }));   //그린 상자는 처음엔 Auto(효과음 모델)
+    setSelected([id]);   //그린 상자를 고른다 → 옆에 Agent detect 버튼이 뜬다 (12-02)
     setProgress("Box added · run OCR or PROCESS");
   };
   const curInpainted = selectedPage ? inpaintedImgs[selectedPage] : undefined;
@@ -856,7 +1090,7 @@ const setErased = (page: string, image: string) => {
     return () => {
       stale = true;
     };
-  }, [selectedPage, curInpainted, curContents, font, shownView, upper, sfxFont.family, settings.sfxBig, settings.sfxSmall, langSet, fontSets]);
+  }, [selectedPage, curInpainted, curContents, font, shownView, upper, sfxFont.family, settings.renderFont, langSet, fontSets]);
 
   //번호는 프로젝트 안 순서(0001_...) 그대로. 폴더 선택 미지원 브라우저면 zip 다운로드
   //EXPORT 는 항상 전체 페이지 (선택과 무관)
@@ -880,7 +1114,7 @@ const setErased = (page: string, image: string) => {
       if (folder) await saveToFolderDesktop(folder, file);
       else if (dir) await saveToFolder(dir, file);
       else files.push(file);
-      setProgress(`EXPORT ${++done}/${targets.length}`);
+      setProgress(`Exporting ${++done}/${targets.length}...`);
     });
     if (!folder && !dir) await downloadZip(name, files);
     setProgress(`Exported ${targets.length} pages`);
@@ -906,11 +1140,12 @@ const setErased = (page: string, image: string) => {
   //단계 하나만 선택한 페이지 전부에 실행
   const run_step = async (step: "detect" | "ocr" | "translate" | "inpaint") => {
     const label = { detect: "DETECT", ocr: "OCR", translate: "TRANSLATE", inpaint: "INPAINT" }[step];
+    const doing = { detect: "Detecting", ocr: "Reading", translate: "Translating", inpaint: "Inpainting" }[step];   //하는 중에는 ~ing... (12-03)
     if (step !== "translate") await prepareModels();
     if (step === "ocr") await prepareOcr();
     if (step === "translate") await handle_translate_pages(targetPages);
     else for (const [i, page] of targetPages.entries()) {
-      setProgress(`${label} ${i + 1}/${targetPages.length}`);
+      setProgress(`${doing} ${i + 1}/${targetPages.length}...`);
       if (step === "detect") await handle_detect(page);
       else if (step === "ocr") await handle_ocr(page);
       else await handle_inpaint(inpaintModel, page);
@@ -1008,12 +1243,68 @@ const setErased = (page: string, image: string) => {
     if (d.handle === "rot") return editContent(d.id, { rotate_set: Math.round((((d.ang % 360) + 540) % 360 - 180) * 10) / 10 });   //-180~180
     if (!d.rect.some((v, i) => v !== d.start[i])) return;
     const [cx, cy] = turn((d.rect[0] + d.rect[2]) / 2, (d.rect[1] + d.rect[3]) / 2, d.px, d.py, d.ang), w = (d.rect[2] - d.rect[0]) / 2, h = (d.rect[3] - d.rect[1]) / 2;   //새 가운데 (페이지 좌표)
-    editContent(d.id, { box: [cx - w, cy - h, cx + w, cy + h].map(Math.round) as area, move: undefined });
+    //손잡이로 자리를 바꾸면 (12-03, 사용자 결정): 그때 그려진 글자 크기를 고정한다 → 크기를 줄여 맞추지 않고, 한 줄에 안 들어가면 바로 줄을 바꾼다 (대사·효과음)
+    const c = contents.find((x) => x.id === d.id), drawn = frames.get(d.id)?.size;
+    //처음 손잡이를 쓸 때 원래 크기를 size0 에 적어 둔다 (Unmove 가 그대로 되돌린다. null = 자동 크기였음)
+    const keep = c && c.size0 === undefined ? { size0: c.size ?? null } : {};
+    editContent(d.id, { box: [cx - w, cy - h, cx + w, cy + h].map(Math.round) as area, move: undefined, ...keep, ...(c?.size == null && drawn ? { size: Math.round(drawn) } : {}) });
+  };
+  //탐지 상자 옮기기·크기 바꾸기 (12-02): TEXT 칸에서 하나 고르면 그림 위 주황 상자(pos)에 손잡이 8개. 안쪽을 끌면 옮기고, 손잡이를 끌면 넓히거나 줄인다
+  //원문·번역·마스크는 그대로 두고 pos 만 바꾼다 (Codex 는 이 자리를 잘라 보낸다). 옛 자리로 그린 Codex 그림(art)은 뺀다
+  //그림 위 상자의 왼쪽 맨 위에 작은 번호 (12-02): 색 칸 안에 흰 글자. 크기는 쪽 폭에 맞춘다 (그림 좌표)
+  const boxNo = (c: Content, color: string) => {
+    const s = imgSize[0] / 75, w = s * (0.75 + 0.6 * String(c.id).length);
+    return (
+      <g data-box-no={c.id} className="pointer-events-none">
+        <rect x={c.pos[0]} y={c.pos[1]} width={w} height={s * 1.3} fill={color} />
+        <text x={c.pos[0] + w / 2} y={c.pos[1] + s * 1.0} fontSize={s} fill="#fff" textAnchor="middle" fontWeight={600}>{c.id}</text>
+      </g>
+    );
+  };
+  const [posDrag, setPosDrag] = useState<{ id: number; handle: string; sx: number; sy: number; start: area; rect: area } | null>(null);
+  const startPosDrag = (e: React.PointerEvent, id: number, handle: string, rect: area) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    if (handle === "move" && (e.ctrlKey || e.metaKey)) return pick(id, true);   //Ctrl+클릭: 고른 것에서 빼기 (끌지 않는다)
+    (e.currentTarget as Element).setPointerCapture(e.pointerId);
+    const [x, y] = toImg(e);
+    setPosDrag({ id, handle, sx: x, sy: y, start: rect, rect });
+  };
+  const onPosMove = (e: React.PointerEvent) => {
+    const d = posDrag;
+    if (!d) return;
+    const [x, y] = toImg(e), [W, H] = imgSize, r: area = [...d.start];
+    if (d.handle === "move") {
+      const dx = Math.max(-r[0], Math.min(W - r[2], x - d.sx)), dy = Math.max(-r[1], Math.min(H - r[3], y - d.sy));
+      return setPosDrag({ ...d, rect: [r[0] + dx, r[1] + dy, r[2] + dx, r[3] + dy] });
+    }
+    if (d.handle.includes("w")) r[0] = Math.max(0, Math.min(x, r[2] - 10));
+    if (d.handle.includes("e")) r[2] = Math.min(W, Math.max(x, r[0] + 10));
+    if (d.handle.includes("n")) r[1] = Math.max(0, Math.min(y, r[3] - 10));
+    if (d.handle.includes("s")) r[3] = Math.min(H, Math.max(y, r[1] + 10));
+    setPosDrag({ ...d, rect: r });
+  };
+  const onPosUp = () => {
+    const d = posDrag;
+    if (!d) return;
+    setPosDrag(null);
+    if (!d.rect.some((v, i) => v !== d.start[i])) return;
+    editContent(d.id, { pos: d.rect.map(Math.round) as area, art: undefined });
   };
   //휠로 글자 크기 (11-28): 고른 글자 위에서 휠을 굴리면 고른 것 전부의 Size px 가 10% 씩 커지거나 작아진다. Size px 가 없으면 지금 그려진 크기에서 시작
   const viewRef = useRef<HTMLDivElement>(null);
   const wheelRef = useRef<(e: WheelEvent) => void>(() => {});
   wheelRef.current = (e: WheelEvent) => {
+    if (e.ctrlKey) {   //Ctrl+휠 = 확대·축소 (한 칸에 10%). 브라우저의 쪽 확대는 막는다
+      e.preventDefault();
+      const c = canvasRef.current;
+      if (!c || !imgSize[0]) return;
+      const r = c.getBoundingClientRect();
+      zoomAt.current = { fx: (e.clientX - r.left) / r.width, fy: (e.clientY - r.top) / r.height, x: e.clientX, y: e.clientY };
+      setZoom(Math.max(0.1, Math.min(8, (r.width / imgSize[0]) * (e.deltaY < 0 ? 1.1 : 1 / 1.1))));
+      setFit("zoom");
+      return;
+    }
     const el = (e.target as Element | null)?.closest?.("[data-text],[data-boxfor]") as HTMLElement | SVGElement | null;
     const id = el ? Number(el.getAttribute("data-text") ?? el.getAttribute("data-boxfor")) : NaN;
     const page = selectedPage;
@@ -1029,11 +1320,45 @@ const setErased = (page: string, image: string) => {
     setPageContents((prev) => ({ ...prev, [page]: (prev[page] ?? []).map((c) => (sizes.has(c.id) ? { ...c, size: sizes.get(c.id) } : c)) }));
   };
   useEffect(() => {
-    const el = viewRef.current;
+    const el = scrollRef.current;   //그림 밖 회색 자리에서 Ctrl+휠을 돌려도 확대되게 그림 칸 전체에서 받는다
     if (!el) return;
     const on = (e: WheelEvent) => wheelRef.current(e);
     el.addEventListener("wheel", on, { passive: false });   //React 의 onWheel 은 페이지 스크롤을 못 막는다
     return () => el.removeEventListener("wheel", on);
+  }, []);
+  //확대·축소한 뒤: 마우스 아래에 있던 그림 자리가 그대로 마우스 아래에 오게 스크롤을 옮긴다
+  useLayoutEffect(() => {
+    const a = zoomAt.current, c = canvasRef.current, s = scrollRef.current;
+    if (!a || !c || !s) return;
+    zoomAt.current = null;
+    const r = c.getBoundingClientRect();
+    s.scrollLeft += r.left + a.fx * r.width - a.x;
+    s.scrollTop += r.top + a.fy * r.height - a.y;
+  }, [zoom, fit]);
+  //보기 조절 창의 − · + 버튼: 10% 단위로 줄이고 키운다 (77% → 80% → 90% …). 화면 가운데에 보이던 자리가 그대로 가운데에 있게
+  const zoomStep = (dir: 1 | -1) => {
+    const c = canvasRef.current, s = scrollRef.current;
+    if (!c || !s || !imgSize[0]) return;
+    const r = c.getBoundingClientRect(), q = s.getBoundingClientRect(), x = q.left + s.clientWidth / 2, y = q.top + s.clientHeight / 2;
+    const pct = Math.round((r.width / imgSize[0]) * 100);
+    const next = Math.max(10, Math.min(800, dir > 0 ? Math.floor(pct / 10) * 10 + 10 : Math.ceil(pct / 10) * 10 - 10));
+    zoomAt.current = { fx: (x - r.left) / r.width, fy: (y - r.top) / r.height, x, y };
+    setZoom(next / 100);
+    setFit("zoom");
+  };
+  //지금 보이는 배율 = 화면의 그림 폭 ÷ 그림 폭 (맞춤 방식·창 크기·쪽이 바뀔 때마다 다시 잰다)
+  useEffect(() => {
+    const c = canvasRef.current;
+    if (!c) return;
+    const ro = new ResizeObserver(() => setShownScale(imgSize[0] ? c.getBoundingClientRect().width / imgSize[0] : 0));
+    ro.observe(c);
+    return () => ro.disconnect();
+  }, [imgSize]);
+  //Ctrl+0 = 화면 맞춤으로 되돌린다 (브라우저의 쪽 확대 되돌리기는 막는다)
+  useEffect(() => {
+    const on = (e: KeyboardEvent) => { if ((e.ctrlKey || e.metaKey) && e.key === "0") { e.preventDefault(); setFit("page"); } };
+    window.addEventListener("keydown", on);
+    return () => window.removeEventListener("keydown", on);
   }, []);
   //뒤틀기 창(Warp Text)·기울기 막대(Skew) (11-28): 고른 효과음에 건다. 바꾸는 대로 보이고 Cancel 이면 열기 전 값으로
   //창에서 바꾼 칸만 고른 상자들에 넣는다: 다른 칸과 다른 상자의 값은 그대로
@@ -1078,6 +1403,47 @@ const setErased = (page: string, image: string) => {
     if (page && d) setPageContents((prev) => ({ ...prev, [page]: (prev[page] ?? []).map((c) => (c.id in d.before ? { ...c, warp: d.before[c.id] } : c)) }));
   };
   //고른 여러 상자의 서식을 한 번에 바꾼다 (TEXT 목록 위 Select 줄 아래의 칸, 11-27)
+  //Codex 로 효과음을 그려 상자에 그림(art)으로 넣는다 (12-02). 돌려주는 것: 그린 상자 수
+  const codexLetter = async (page: string, cs: Content[]) => {
+    const todo = cs.filter((c) => c.sfx && c.translated?.trim());
+    if (!todo.length) return 0;
+    const got = await post_letter(page, todo, censorImgs[page], settings.renderCodex, settings.codexHost);
+    setPageContents((prev) => ({ ...prev, [page]: (prev[page] ?? []).map((c) => { const g = got[c.id]; return g?.png ? { ...c, art: { png: g.png, text: g.text!, box: g.box! } } : c; }) }));
+    const bad = Object.values(got).filter((g) => g.error);
+    if (bad.length) setProgress(`Render with Codex: ${bad.length} failed · ${bad[0].error}`);
+    return todo.length - bad.length;
+  };
+  //다시 그리기 (TEXT 칸의 Render 버튼, 12-01): Font = 그 글자에 따로 고른 폰트와 Codex 그림을 지워 설정의 폰트(효과음은 큰 글씨·작은 글씨 폰트)로 다시 그린다
+  //Codex (12-02) = 고른 효과음을 Codex 가 원본 글씨 모양대로 그린다 (대사는 폰트 그대로)
+  const renderAgain = (ids: number[]) => {
+    const page = selectedPage;
+    if (settings.renderWith === "codex") {
+      const boxes = (page ? pageContents[page] ?? [] : []).filter((c) => ids.includes(c.id) && c.sfx && c.translated?.trim());
+      if (!page || !boxes.length) return setProgress("Render with Codex: choose sound effects that have a translation");
+      setProgress(`Rendering ${boxes.length} with Codex...`);
+      void codexLetter(page, boxes).then((n) => { editMany(ids, { hold: undefined }); setView("rendered"); if (n) setProgress(`Rendered ${n} with Codex`); }).catch((e) => setProgress(`Render error: ${(e as Error).message}`));
+      return;
+    }
+    if (!page) return;
+    //PROCESS 를 안 거친 상자 (12-03, Agent detect 등 마스크 없는 상자): PROCESS 와 같은 단계로 먼저 잰다 = 마스크(효과음 SAM 2.1)·색·글자 크기 (원문은 다시 안 읽음)
+    //→ 효과음 모양(look)을 잰 뒤 그린다 (지운 그림이 없으면 원본으로 잰다). hold(아직 안 그림)를 뗀다
+    const fresh = (c: Content) => ({ ...c, font: undefined, art: undefined, hold: undefined });
+    const go = async () => {
+      let cs = (pageContents[page] ?? []).map((c) => (ids.includes(c.id) ? fresh(c) : c));
+      const unread = cs.filter((c) => ids.includes(c.id) && !c.mask && c.word?.trim());   //마스크 없는 상자 = 아직 안 잰 상자
+      if (unread.length) {
+        setProgress(`Measuring ${unread.length}...`);
+        await prepareModels();
+        const got = new Map((await read_boxes(page, unread)).map((c) => [c.id, fresh(c)]));
+        cs = cs.map((c) => got.get(c.id) ?? c);
+      }
+      setPageContents((prev) => ({ ...prev, [page]: (prev[page] ?? []).map((c) => (ids.includes(c.id) ? cs.find((x) => x.id === c.id) ?? c : c)) }));
+      await ensureLooks(page, cs, inpaintedImgs[page] ?? page);
+      setView("rendered");   //다 그리면 Translated 보기로 (12-03)
+      setProgress(`Rendered ${ids.length} with the font from Settings`);
+    };
+    go().catch((e) => setProgress(`Render error: ${(e as Error).message}`));
+  };
   const editMany = useCallback((ids: number[], patch: Partial<Content>) => {
     const page = selectedPage;
     if (page) setPageContents((prev) => ({ ...prev, [page]: (prev[page] ?? []).map((c) => (ids.includes(c.id) ? { ...c, ...patch } : c)) }));
@@ -1139,7 +1505,7 @@ const setErased = (page: string, image: string) => {
     viewTranslated: () => setView("rendered"),
     selectAll: () => setSelected(contents.filter((c) => c.translated).map((c) => c.id)),
     direction: () => contents.filter((c) => selected.includes(c.id)).forEach((c) => { const p = flipPatch(c, frames.get(c.id)); if (p) editContent(c.id, p); }),
-    unmove: () => editMany(selected, { move: undefined, box: undefined, rotate_set: undefined }),
+    unmove: () => selected.forEach((id) => editContent(id, unmoved(contents.find((c) => c.id === id)))),
     process: () => setProcessDialog(targetPages),
     export: () => void run(handle_export),
     help: () => setKeysHelp(true),
@@ -1165,38 +1531,14 @@ const setErased = (page: string, image: string) => {
       {/* 상단 바: 프로젝트 이름, 보기 모드, 작업 버튼 */}
       <header className="flex h-12 shrink-0 items-center gap-2 border-b bg-background px-3">
         <Button variant="ghost" size="sm" onClick={onBack} title="Projects">←</Button>
-        <button
-          type="button"
-          className={`flex h-8 w-8 items-center justify-center rounded-lg border text-lg leading-none transition-colors ${addingBox ? "bg-primary text-primary-foreground" : "hover:bg-muted"}`}
-          onClick={() => setAddingBox(!addingBox)}
-          title="Add or remove text boxes"
-        >
-          ＋
-        </button>
-        {addingBox && ([
-          ["rect", "Add detection area", <rect key="r" x="4" y="5" width="16" height="14" rx="1.5" strokeDasharray="4 2.5" />],
-          ["trash", "Trash: click a box to remove it", <g key="t"><path d="M3 6h18" /><path d="M8 6V4h8v2" /><path d="M19 6l-1 14H6L5 6" /><path d="M10 11v6M14 11v6" /></g>],
-          ["clear", "Remove all detection areas", <g key="u"><path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" /></g>],
-          ["link", "Link detection areas", <g key="l"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7" /><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7" /></g>],
-          ["brush", "Erase brush: paint over anything to erase it", <g key="b"><path d="M9.06 11.9l8.07-8.06a2.85 2.85 0 1 1 4.03 4.03l-8.06 8.08" /><path d="M7.07 14.94c-1.66 0-3 1.35-3 3.02 0 1.33-2.5 1.52-2 2.02 1.08 1.1 2.49 2.02 4 2.02 2.2 0 4-1.8 4-4.04a3.01 3.01 0 0 0-3-3.02z" /></g>],
-        ] as const).map(([tool, tip, icon]) => (
-          <button key={tool} type="button" className={`flex h-8 w-8 items-center justify-center rounded-lg border transition-colors ${addTool === tool ? "bg-primary text-primary-foreground" : "hover:bg-muted"}`} onClick={() => (tool === "clear" ? clearBoxes() : setAddTool(tool))} title={tip}>   {/* clear 는 고르는 도구가 아니라 누르면 바로 하는 일 */}
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">{icon}</svg>
-          </button>
-        ))}
-        {addingBox && addTool === "brush" && (
-          <label className="flex items-center gap-1 text-xs text-muted-foreground" title="Brush size (image px)">
-            <input type="range" min={4} max={200} value={brush} onChange={(e) => setBrush(Number(e.target.value))} className="w-20" />
-            <span className="w-7 tabular-nums">{brush}</span>
-          </label>
-        )}
-
         <div className="ml-1 flex overflow-hidden rounded-lg border bg-background text-xs">
           {(["original", "inpainted", "rendered"] as const).map((v) => (
             <button
               key={v}
               type="button"
-              className={`px-3 py-1.5 transition-colors ${shownView === v ? "bg-primary text-primary-foreground" : "hover:bg-muted"}`}
+              data-view={v}
+              disabled={v === "inpainted" && !hasInpainted}   //지운 그림이 없으면 Erased 로는 못 간다 (12-03)
+              className={`px-3 py-1.5 transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${shownView === v ? "bg-primary text-primary-foreground" : "hover:bg-muted"}`}
               onClick={() => setView(v)}
             >
               {viewLabel[v]}
@@ -1249,9 +1591,11 @@ const setErased = (page: string, image: string) => {
 
           {/* 가운데: 페이지 */}
           <Panel className="min-w-0 overflow-hidden">
-           <div ref={scrollRef} className={`relative h-full overflow-auto ${fullscreen ? "bg-black" : "bg-muted/60"}`}>
+           <div ref={stageRef} className="relative h-full">
+           <div ref={scrollRef} className={`relative h-full overflow-auto ${fullscreen ? "bg-black" : "bg-muted/60"} ${hand ? "cursor-grab [&_*]:!cursor-grab" : ""}`}
+             onPointerDownCapture={onPanDown} onPointerMove={onPanMove} onPointerUp={onPanUp} onPointerCancel={onPanUp}>
             {/* 위 가운데 떠 있는 보기 버튼: 전체화면 / 한 화면에 맞춤 / 폭에 맞춤 */}
-            <div className="sticky top-2 z-10 flex justify-center">
+            <div className="sticky left-0 top-2 z-10 flex justify-center">
               <div className="flex overflow-hidden rounded-lg border bg-background/90 text-xs shadow-sm backdrop-blur">
                 <button className={`px-2.5 py-1 hover:bg-muted ${fullscreen ? "bg-primary text-primary-foreground" : ""}`} onClick={toggleFullscreen} title="Fullscreen">⛶</button>
                 <button className={`border-l px-2.5 py-1 hover:bg-muted ${fit === "page" ? "bg-primary text-primary-foreground" : ""}`} onClick={() => setFit("page")} title="Fit page">↔ fit</button>
@@ -1261,14 +1605,16 @@ const setErased = (page: string, image: string) => {
               </div>
             </div>
             {/* 흰 카드는 그림 크기를 그대로 따라간다 (카드에 높이 제한을 주면 그림만 삐져나옴). 그림 최대 높이 = 화면 - 상단바/하단줄/여백/카드 패딩 */}
-            <div className={`flex justify-center px-8 pb-8 pt-4 ${fit === "page" ? "h-[calc(100%-2.25rem)] items-center" : "min-h-full items-start"}`}>
-              <div className={`inline-block max-w-full rounded-md p-2 ${fullscreen ? "bg-black" : "bg-background shadow-[0_8px_30px_rgba(0,0,0,0.12)] ring-1 ring-black/5"}`}>
+            {/* 그림이 칸보다 커도(확대) 왼쪽 끝까지 스크롤되게 가운데 맞춤은 카드의 mx-auto 로 한다 */}
+            <div className={`flex px-8 pb-8 pt-4 ${fit === "page" ? "h-[calc(100%-2.25rem)] items-center" : "min-h-full items-start"}`}>
+              <div className={`mx-auto inline-block rounded-md p-2 ${fit === "zoom" ? "shrink-0" : "max-w-full"}${fullscreen ? "bg-black" : "bg-background shadow-[0_8px_30px_rgba(0,0,0,0.12)] ring-1 ring-black/5"}`}>
                 <div ref={viewRef} className="relative inline-block overflow-visible">
                   <canvas
                     ref={canvasRef}
                     className={`block rounded-sm ${
-                      fit === "page" ? `h-auto w-auto max-w-full ${fullscreen ? "max-h-[calc(100vh-5.5rem)]" : "max-h-[calc(100vh-10.5rem)]"}` : "h-auto max-w-full"
+                      fit === "page" ? `h-auto w-auto max-w-full ${fullscreen ? "max-h-[calc(100vh-5.5rem)]" : "max-h-[calc(100vh-10.5rem)]"}` : fit === "width" ? "h-auto max-w-full" : "max-w-none"
                     }`}
+                    style={fit === "zoom" && imgSize[0] ? { width: imgSize[0] * zoom, height: "auto" } : undefined}
                   />
                   {imgSize[0] > 0 && !addingBox && shownView === "rendered" && frames.size > 0 && (() => {
                     //번역 글자를 눌러 고른다(TEXT 목록과 같은 선택). 끌면 옮긴다 (11-27)
@@ -1312,10 +1658,77 @@ const setErased = (page: string, image: string) => {
                   {imgSize[0] > 0 && (curContents ?? []).some((c) => c.user && !c.word && !c.translated) && (
                     <svg className="pointer-events-none absolute inset-0 z-20 h-full w-full overflow-visible" viewBox={`0 0 ${imgSize[0]} ${imgSize[1]}`} preserveAspectRatio="none">
                       {(curContents ?? []).filter((c) => c.user && !c.word && !c.translated).map((c) => (
-                        <rect key={c.id} x={c.pos[0]} y={c.pos[1]} width={c.pos[2] - c.pos[0]} height={c.pos[3] - c.pos[1]} fill="rgba(59,130,246,0.12)" stroke="#3b82f6" strokeWidth={2} strokeDasharray="6 4" vectorEffect="non-scaling-stroke" />
+                        <g key={c.id}>
+                          <rect x={c.pos[0]} y={c.pos[1]} width={c.pos[2] - c.pos[0]} height={c.pos[3] - c.pos[1]} fill="rgba(59,130,246,0.12)" stroke="#3b82f6" strokeWidth={2} strokeDasharray="6 4" vectorEffect="non-scaling-stroke" />
+                          {boxNo(c, "#3b82f6")}
+                        </g>
                       ))}
                     </svg>
                   )}
+                  {/* 그림 위 상자 누르기 (12-03): 글자가 그려지지 않은 상자(원본·지운 그림 보기, 직접 그린 상자, 아직 안 그린 상자)를 눌러 고른다. Ctrl+클릭 = 넣거나 빼기. 작은 상자를 위에 깐다 */}
+                  {imgSize[0] > 0 && !addingBox && !hand && (() => {
+                    const cs = (curContents ?? []).filter((c) => !(shownView === "rendered" && frames.has(c.id)) && !(selected.length === 1 && selected[0] === c.id));
+                    const area = (c: Content) => (c.pos[2] - c.pos[0]) * (c.pos[3] - c.pos[1]);
+                    return cs.length > 0 && (
+                      <svg data-box-hits className="pointer-events-none absolute inset-0 z-20 h-full w-full overflow-visible" viewBox={`0 0 ${imgSize[0]} ${imgSize[1]}`} preserveAspectRatio="none">
+                        {[...cs].sort((a, b) => area(b) - area(a)).map((c) => (
+                          <rect key={c.id} data-box-hit={c.id} x={c.pos[0]} y={c.pos[1]} width={c.pos[2] - c.pos[0]} height={c.pos[3] - c.pos[1]} fill="transparent"
+                            className="pointer-events-auto cursor-pointer stroke-transparent hover:stroke-orange-400" strokeWidth={2} strokeDasharray="5 4" vectorEffect="non-scaling-stroke"
+                            onPointerDown={(e) => { if (e.button !== 0) return; e.stopPropagation(); pick(c.id, e.ctrlKey || e.metaKey); }} />
+                        ))}
+                      </svg>
+                    );
+                  })()}
+                  {/* TEXT 칸에서 고른 상자 (12-02): 번역 글자가 안 그려진 상자(번역 전, 원본·지운 그림 보기)도 그림 위에 상자 자리를 보여 준다. 하나만 골랐으면 끌어서 옮기고 손잡이로 크기를 바꾼다 */}
+                  {imgSize[0] > 0 && !addingBox && (() => {
+                    const shown = (curContents ?? []).filter((c) => selected.includes(c.id) && !(shownView === "rendered" && frames.has(c.id)));
+                    const one = shown.length === 1 && selected.length === 1, k = imgSize[0] / 140;
+                    const ev = { onPointerMove: onPosMove, onPointerUp: onPosUp, onPointerCancel: onPosUp };
+                    return shown.length > 0 && (
+                      <svg data-selected-boxes className="pointer-events-none absolute inset-0 z-20 h-full w-full touch-none overflow-visible" viewBox={`0 0 ${imgSize[0]} ${imgSize[1]}`} preserveAspectRatio="none">
+                        {shown.map((c) => {
+                          const r = posDrag?.id === c.id ? posDrag.rect : c.pos, mx = (r[0] + r[2]) / 2, my = (r[1] + r[3]) / 2;
+                          const hs: [string, number, number, string][] = [["nw", r[0], r[1], "nwse-resize"], ["n", mx, r[1], "ns-resize"], ["ne", r[2], r[1], "nesw-resize"], ["w", r[0], my, "ew-resize"], ["e", r[2], my, "ew-resize"], ["sw", r[0], r[3], "nesw-resize"], ["s", mx, r[3], "ns-resize"], ["se", r[2], r[3], "nwse-resize"]];
+                          return (
+                            <g key={c.id} data-posbox={c.id}>
+                              <rect x={r[0]} y={r[1]} width={r[2] - r[0]} height={r[3] - r[1]} fill="rgba(249,115,22,0.12)" stroke="#f97316" strokeWidth={2} vectorEffect="non-scaling-stroke"
+                                className={one ? "pointer-events-auto cursor-move" : ""} onPointerDown={one ? (e) => startPosDrag(e, c.id, "move", c.pos) : undefined} {...(one ? ev : {})} />
+                              {boxNo({ ...c, pos: r }, "#f97316")}
+                              {one && hs.map(([h, x, y, cur]) => (
+                                <rect key={h} data-poshandle={h} className="pointer-events-auto fill-white" stroke="#f97316" style={{ cursor: cur }} x={x - k / 2} y={y - k / 2} width={k} height={k} strokeWidth={1.5} vectorEffect="non-scaling-stroke"
+                                  onPointerDown={(e) => startPosDrag(e, c.id, h, c.pos)} {...ev} />
+                              ))}
+                            </g>
+                          );
+                        })}
+                      </svg>
+                    );
+                  })()}
+                  {/* Agent detect (12-02): 고른 상자들의 오른쪽 위 옆에 뜨는 버튼. 누르면 CHAT 의 에이전트가 그 상자의 글을 읽어 원문·번역을 채운다 */}
+                  {imgSize[0] > 0 && !posDrag && (() => {
+                    const cs = (curContents ?? []).filter((c) => selected.includes(c.id) && !c.translated?.trim());   //번역문이 빈 상자만 (12-03, 사용자 결정): 이미 번역된 상자에는 안 뜬다
+                    if (!cs.length) return null;
+                    const x = Math.max(...cs.map((c) => c.pos[2])), y = Math.min(...cs.map((c) => c.pos[1]));
+                    //톱니바퀴 = 누가 할지(Claude Code / Codex) · 모델 · 생각 수준. CHAT 톱니바퀴와 같은 설정
+                    return (
+                      <span className="absolute z-40 flex items-start whitespace-nowrap" style={{ left: `${(x / imgSize[0]) * 100}%`, top: `${(y / imgSize[1]) * 100}%`, transform: "translate(6px, 0)" }}
+                        onPointerDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}>
+                        <button type="button" data-agent-detect className="rounded-l-full border border-primary bg-background py-0.5 pl-2 pr-1.5 text-[11px] font-medium text-primary shadow hover:bg-primary hover:text-primary-foreground"
+                          onClick={() => agentDetect(pageIndex + 1, cs.map((c) => c.id))}>
+                          {translator(settings.ui)("Agent detect")}
+                        </button>
+                        <button type="button" data-agent-gear className="flex h-[22px] items-center rounded-r-full border border-l-0 border-primary bg-background pl-1 pr-1.5 text-primary shadow hover:bg-muted"
+                          onClick={() => setAgentMenu(!agentMenu)} title={`${settings.chatWith === "codex" ? "Codex" : "Claude Code"} · ${(settings.chatWith === "codex" ? settings.chatCodexModel : settings.chatModel) || "default"} · ${settings.chatEffort}`}>
+                          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round"><circle cx="12" cy="12" r="3.4" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1l2.1-2.1M17 7l2.1-2.1" /></svg>
+                        </button>
+                        {agentMenu && (
+                          <span data-agent-menu className="absolute left-0 top-7 flex w-44 flex-col gap-1.5 rounded-lg border bg-background p-2 shadow-md">
+                            <AgentPicks set={settings} onSet={saveNow} />
+                          </span>
+                        )}
+                      </span>
+                    );
+                  })()}
                   {imgSize[0] > 0 && (addingBox || shownView !== "rendered") && (curContents ?? []).some((c) => c.group != null) && (() => {
                     //이은 상자: 위 가운데 점끼리 점선으로 잇고, 상자 위에 순서 번호
                     const r = imgSize[0] / 110;
@@ -1374,6 +1787,8 @@ const setErased = (page: string, image: string) => {
                       </div>
                     );
                   })()}
+                  {/* 검열 붓으로 가린 자리 (12-03): 반투명 검은 칸. 화면에만 보이고 내보내기에는 안 들어간다 */}
+                  {selectedPage && censorImgs[selectedPage] && <img data-censor-layer src={censorImgs[selectedPage]} alt="" className="pointer-events-none absolute inset-0 z-20 h-full w-full opacity-50" />}
                   {addingBox && addTool !== "link" && imgSize[0] > 0 && (
                     <div className={`absolute inset-0 z-30 touch-none ${addTool === "trash" ? "cursor-pointer" : "cursor-crosshair"}`} onPointerDown={onAddDown} onPointerMove={onAddMove} onPointerUp={onAddUp} onPointerCancel={onAddUp}>
                       <svg className="pointer-events-none h-full w-full overflow-visible" viewBox={`0 0 ${imgSize[0]} ${imgSize[1]}`} preserveAspectRatio="none">
@@ -1381,7 +1796,7 @@ const setErased = (page: string, image: string) => {
                           <rect key={c.id} x={c.pos[0]} y={c.pos[1]} width={c.pos[2] - c.pos[0]} height={c.pos[3] - c.pos[1]} fill="rgba(239,68,68,0.10)" stroke="#ef4444" strokeWidth={2} vectorEffect="non-scaling-stroke" />
                         ))}
                         {addRect && <rect x={addRect[0]} y={addRect[1]} width={addRect[2] - addRect[0]} height={addRect[3] - addRect[1]} fill="rgba(59,130,246,0.15)" stroke="#3b82f6" strokeWidth={2} strokeDasharray="6 4" vectorEffect="non-scaling-stroke" />}
-                        {penPath.length > 0 && <polyline points={(penPath.length > 1 ? penPath : [penPath[0], penPath[0]]).map((q) => q.join(",")).join(" ")} fill="none" stroke="rgba(239,68,68,0.45)" strokeWidth={brush} strokeLinecap="round" strokeLinejoin="round" />}
+                        {penPath.length > 0 && <polyline points={(penPath.length > 1 ? penPath : [penPath[0], penPath[0]]).map((q) => q.join(",")).join(" ")} fill="none" stroke={addTool === "censor" ? (censorHide ? "rgba(0,0,0,0.45)" : "rgba(255,255,255,0.6)") : "rgba(239,68,68,0.45)"} strokeWidth={brush} strokeLinecap="round" strokeLinejoin="round" />}
                       </svg>
                     </div>
                   )}
@@ -1389,14 +1804,90 @@ const setErased = (page: string, image: string) => {
               </div>
             </div>
            </div>
+           {/* 도구 줄 (12-02, 당근처럼 그림 칸 왼쪽): 고르기 · 손바닥 · 영역 추가 · 휴지통 · 잇기 · 지우기 붓 | 이 쪽을 원본 그림으로 되돌리기(누르면 바로 하는 일) | 도구 줄 숨기기 */}
+           {!toolsOpen && (
+             <button type="button" data-tools-show className="absolute left-3 top-3 z-20 flex h-8 w-8 items-center justify-center rounded-lg border bg-background/90 text-xs shadow-sm backdrop-blur hover:bg-muted" onClick={() => setToolsOpen(true)} title="Show tools">›</button>
+           )}
+           <div data-tools className={`absolute left-3 top-3 z-20 items-start gap-1.5 ${toolsOpen ? "flex" : "hidden"}`}>
+             <div className="flex flex-col gap-1 rounded-lg border bg-background/90 p-1 shadow-sm backdrop-blur">
+               {([
+                 ["select", "Select", <path key="s" d="M5 3l14 8-6 2-2 6z" />],
+                 ["hand", "Hand: drag to move the picture", <g key="h"><path d="M8 13V5.5a1.5 1.5 0 0 1 3 0V12" /><path d="M11 11.5v-7a1.5 1.5 0 0 1 3 0V12" /><path d="M14 11.5V6a1.5 1.5 0 0 1 3 0v8" /><path d="M17 9.5a1.5 1.5 0 0 1 3 0V15a6 6 0 0 1-6 6h-2a6 6 0 0 1-5-2.7L4.3 14a1.5 1.5 0 0 1 2.5-1.6L8 14" /></g>],
+                 ["rect", "Add detection area", <rect key="r" x="4" y="5" width="16" height="14" rx="1.5" strokeDasharray="4 2.5" />],
+                 ["trash", "Trash: click a box to remove it and put the original picture back", <g key="t"><path d="M3 6h18" /><path d="M8 6V4h8v2" /><path d="M19 6l-1 14H6L5 6" /><path d="M10 11v6M14 11v6" /></g>],
+                 ["link", "Link detection areas", <g key="l"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7" /><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7" /></g>],
+                 ["brush", "Erase brush: paint over anything to erase it", <g key="b"><path d="M9.06 11.9l8.07-8.06a2.85 2.85 0 1 1 4.03 4.03l-8.06 8.08" /><path d="M7.07 14.94c-1.66 0-3 1.35-3 3.02 0 1.33-2.5 1.52-2 2.02 1.08 1.1 2.49 2.02 4 2.02 2.2 0 4-1.8 4-4.04a3.01 3.01 0 0 0-3-3.02z" /></g>],
+                 ["censor", "Censor brush: paint parts that must not be sent to Claude Code or Codex. They are hidden when sending and the original is put back after", <g key="c"><path d="M9.9 4.24A9 9 0 0 1 12 4c7 0 10 8 10 8a13 13 0 0 1-1.67 2.68" /><path d="M6.61 6.61A13.5 13.5 0 0 0 2 12s3 8 10 8a9.7 9.7 0 0 0 5.39-1.61" /><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24" /><path d="M2 2l20 20" /></g>],
+               ] as const).map(([tool, tip, icon]) => {
+                 const on = tool === "select" ? !hand && !addingBox : tool === "hand" ? hand : addingBox && addTool === tool;
+                 return (
+                   <button key={tool} type="button" data-tool={tool} className={`flex h-8 w-8 items-center justify-center rounded-md transition-colors ${on ? "bg-primary text-primary-foreground" : "hover:bg-muted"}`} title={tip}
+                     onClick={() => { setHand(tool === "hand"); setAddingBox(tool !== "select" && tool !== "hand"); if (tool !== "select" && tool !== "hand") setAddTool(tool); }}>
+                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">{icon}</svg>
+                   </button>
+                 );
+               })}
+               <div className="mx-1 my-0.5 border-t" />
+               <button type="button" data-tool="clear" className="flex h-8 w-8 items-center justify-center rounded-md transition-colors hover:bg-muted" onClick={clearBoxes} title="Reset this page to the original image">
+                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" /></svg>
+               </button>
+               <div className="mx-1 my-0.5 border-t" />
+               <button type="button" data-tools-hide className="flex h-7 w-8 items-center justify-center rounded-md text-xs transition-colors hover:bg-muted" onClick={() => setToolsOpen(false)} title="Hide tools">‹</button>
+             </div>
+             {addingBox && addTool === "censor" && (
+               <div className="flex flex-col items-start gap-1">
+               <label data-censor-bar className="flex h-8 items-center gap-1 rounded-lg border bg-background/90 px-2 text-xs text-muted-foreground shadow-sm backdrop-blur" title="Brush size (image px)">
+                 <input type="range" min={4} max={200} value={brush} onChange={(e) => setBrush(Number(e.target.value))} className="w-20" />
+                 <span className="w-7 tabular-nums">{brush}</span>
+                 {/* 가리기 / 걷어 내기 (12-03) */}
+                 <select data-censor-mode className="ml-1 h-6 rounded border bg-background px-1 text-xs text-foreground" value={censorHide ? "hide" : "show"} onChange={(e) => setCensorHide(e.target.value === "hide")}>
+                   <option value="hide">Hide</option>
+                   <option value="show">Unhide</option>
+                 </select>
+               </label>
+               {/* 이 쪽의 가린 자리 모두 걷어 내기 (12-03) */}
+               <button type="button" data-censor-clear disabled={!selectedPage || !censorImgs[selectedPage]} onClick={() => selectedPage && void censorClear(selectedPage)}
+                 className="h-7 rounded-lg border bg-background/90 px-3 text-xs shadow-sm backdrop-blur hover:bg-muted disabled:opacity-40" title="Remove all hidden parts on this page">Clear</button>
+               </div>
+             )}
+             {addingBox && addTool === "brush" && (
+               <label className="flex h-8 items-center gap-1 rounded-lg border bg-background/90 px-2 text-xs text-muted-foreground shadow-sm backdrop-blur" title="Brush size (image px)">
+                 <input type="range" min={4} max={200} value={brush} onChange={(e) => setBrush(Number(e.target.value))} className="w-20" />
+                 <span className="w-7 tabular-nums">{brush}</span>
+                 {/* 붓으로 지울 모델 (12-03, 설정과 따로) */}
+                 <select data-brush-with className="ml-1 h-6 rounded border bg-background px-1 text-xs text-foreground" value={settings.brushWith} onChange={(e) => saveNow({ brushWith: e.target.value as "lama" | "flux" })} title="Brush erase model">
+                   <option value="lama">LaMa</option>
+                   <option value="flux">FLUX</option>
+                 </select>
+               </label>
+             )}
+           </div>
+           {/* 보기 조절 (12-02, 당근처럼 그림 칸 오른쪽 아래): 지금 배율. 누르면 − · + 가 뜬다. Ctrl+휠 = 확대·축소, Ctrl+0 = 화면 맞춤. 맞춤 방식 목록은 넣었다가 뺐다 */}
+           <div data-view-control className="absolute bottom-5 right-5 z-20 text-xs">
+             {viewMenu && (
+               <div data-view-menu className="absolute bottom-9 right-0 flex w-32 items-center overflow-hidden rounded-lg border bg-background shadow-md">
+                 {/* − 배율 + : 누를 때마다 10% 씩 줄이고 키운다 (창은 열어 둔다) */}
+                 <button type="button" data-view-minus className="h-8 w-9 text-base hover:bg-muted disabled:opacity-40" disabled={shownScale <= 0.1} onClick={() => zoomStep(-1)}>−</button>
+                 <span className="flex-1 text-center tabular-nums">{Math.round(shownScale * 100)}%</span>
+                 <button type="button" data-view-plus className="h-8 w-9 text-base hover:bg-muted disabled:opacity-40" disabled={shownScale >= 8} onClick={() => zoomStep(1)}>+</button>
+               </div>
+             )}
+             <button type="button" data-view-button className="flex h-8 items-center gap-1.5 rounded-lg border bg-background/90 px-2 shadow-sm backdrop-blur hover:bg-muted" onClick={() => setViewMenu(!viewMenu)} title={translator(settings.ui)("View")}>
+               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><path d="M4 7h10M18 7h2M4 17h2M10 17h10" /><circle cx="16" cy="7" r="2" /><circle cx="8" cy="17" r="2" /></svg>
+               <span className="tabular-nums">{Math.round(shownScale * 100)}%</span>
+             </button>
+           </div>
+           </div>
           </Panel>
 
           {rightOpen && <Separator className="w-px bg-border transition-colors hover:bg-primary/50" />}
           {/* 오른쪽: 글자 목록 + 설정 */}
           {rightOpen && (
             <Panel defaultSize="20%" minSize="14%" className="flex flex-col border-l bg-background">
-              <div className="min-h-0 flex-1 overflow-y-auto">
-                <Text contents={contents} fonts={langFontChoices} fontSample={langSet?.sample} selected={selected} onSelect={pick} onSelectAll={setSelected} onEditMany={editMany} onEdit={editContent} onRemove={removeBox} onRestore={restoreBox} onAdvancedErase={advancedErase} onWarp={openWarp} onEditChar={editChar} current={frames} onCollapse={() => setRightOpen(false)} />
+              <Chat hidden={rightTab !== "chat"} project={name} page={pageIndex + 1} selected={selected} source={settings.source} target={settings.target} ocr={settings.ocr}
+                set={settings} onSet={saveNow} onStart={chatStart} onTool={chatTool} onEnd={chatEnd} onStatus={setProgress} t={translator(settings.ui)} onText={() => setRightTab("text")} onCollapse={() => setRightOpen(false)} ask={chatAsk} />
+              <div className={`min-h-0 flex-1 overflow-y-auto ${rightTab === "chat" ? "hidden" : ""}`}>
+                <Text onChat={openChat} contents={contents} fonts={langFontChoices} fontSample={langSet?.sample} selected={selected} onSelect={pick} onSelectAll={setSelected} onEditMany={editMany} onEdit={editContent} onRemove={deleteBox} onAdvancedErase={advancedErase} eraseWith={settings.eraseWith} onEraseWith={(m) => saveNow({ eraseWith: m })} onRender={renderAgain} renderWith={settings.renderWith} onRenderWith={(m) => saveNow({ renderWith: m })} renderCodex={settings.renderCodex} onRenderCodex={(p) => saveNow({ renderCodex: { ...settings.renderCodex, ...p } })} onWarp={openWarp} onEditChar={editChar} current={frames} onCollapse={() => setRightOpen(false)} />
               </div>
               {/* 오른쪽 아래: 설정 창 여는 버튼 */}
               <div className="shrink-0 border-t bg-muted/40 p-2">
@@ -1430,9 +1921,6 @@ const setErased = (page: string, image: string) => {
         fontSample={langSet?.sample}
         font={font}
         onFont={set_font}
-        sfxFonts={sfxFontChoices}
-        sfxFont={sfxFont}
-        onSfxFont={setSfxFont}
         autoFonts={langFonts}
         autoDefaults={langSet ? { big: langSet.big, small: langSet.small } : undefined}
         onChange={setSettings}

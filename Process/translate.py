@@ -1,4 +1,4 @@
-import os, json, re, time, zipfile, subprocess, threading, atexit
+import os, json, re, time, zipfile, subprocess, threading, atexit, shutil, tempfile
 import requests
 from google import genai
 from google.genai import types, errors
@@ -102,6 +102,190 @@ def ask_claude(model, system, payload, api_key=None, effort="medium"):
         raise Blocked(f"Claude refused this text ({reason})")
     out = parse_loose("".join(b.text for b in r.content if b.type == "text"))
     print(f"{model} {len(out)}/{n}줄 {time.time() - start:.1f}s (effort {effort})", flush=True)
+    return out
+
+
+#구독 방식 (12-01): 이 컴퓨터에 깔린 공식 프로그램(Claude Code, Codex)에 한 번 묻고 답만 받는다. 지시문·보내는 글·답 형식은 API 로 보낼 때와 같다.
+#로그인은 그 프로그램이 갖고 있고 앱은 토큰을 읽지 않는다. 도구·대화 기록을 끄고 빈 폴더에서 돌린다
+class CliError(Exception):
+    code = 400
+
+
+CLI_NAME = {"claude": "Claude Code", "codex": "Codex"}
+CLI_KEYS = {"claude": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"), "codex": ("OPENAI_API_KEY", "CODEX_API_KEY")}   # 환경변수에 키가 있으면 구독이 아니라 API 요금으로 나가므로 뺀다
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def cli_exe(name):
+    exe = shutil.which(name)
+    if not exe:
+        raise CliError(f"{CLI_NAME[name]} is not installed. Install it, then run `{name}` once in a terminal and log in.")
+    return exe
+
+
+def cli_env(name):
+    return {k: v for k, v in os.environ.items() if k not in CLI_KEYS[name]}
+
+
+def cli_work():
+    work = os.path.join(tempfile.gettempdir(), "fastmanga_agent")
+    os.makedirs(work, exist_ok=True)
+    return work
+
+
+def cli_run(name, args, **kw):
+    return subprocess.run([cli_exe(name), *args], capture_output=True, text=True, encoding="utf-8", errors="replace", env=cli_env(name), cwd=cli_work(),
+                          creationflags=NO_WINDOW, **kw)
+
+
+#설정 창에 보여 줄 상태: 깔려 있는지, 로그인돼 있는지, 요금제
+def claude_cli_status():
+    try:
+        d = json.loads(cli_run("claude", ["auth", "status", "--json"], timeout=20).stdout)
+        return {"installed": True, "logged_in": bool(d.get("loggedIn")), "plan": d.get("subscriptionType"), "models": []}
+    except CliError:
+        return {"installed": False, "logged_in": False, "plan": None, "models": []}
+    except Exception:
+        return {"installed": True, "logged_in": False, "plan": None, "models": []}
+
+
+#Claude Code 가 낸 결과(result 줄)에서 답 글만 꺼낸다. 거절·오류는 예외로
+def claude_result(d, model, n=0):
+    if d.get("stop_reason") == "refusal":
+        print(f"{model} (Claude Code) 거절됨 ({n}줄)", flush=True)
+        raise Blocked("Claude refused this text")
+    if d.get("is_error") or d.get("subtype") != "success":
+        if not claude_cli_status()["logged_in"]:
+            raise CliError("Claude Code is not logged in. Run `claude` in a terminal and log in.")
+        code = d.get("api_error_status")
+        print(f"{model} (Claude Code) 에러 {code}", flush=True)
+        raise errors.APIError(code if isinstance(code, int) and 400 <= code < 600 else 502, {"error": {"message": f"Claude Code: {str(d.get('result') or d.get('subtype'))[:300]}"}})
+    return d.get("result") or ""
+
+
+CLAUDE_ARGS = ["--tools", "", "--setting-sources", "", "--no-session-persistence"]      # 도구 없음, 사용자 설정 안 읽음, 대화 기록 안 남김
+def ask_claude_cli(model, system, payload, effort="medium"):
+    n = len(payload.get("segments", []))
+    start = time.time()
+    try:
+        r = cli_run("claude", ["-p", "--model", model, "--effort", effort, "--system-prompt", system, *CLAUDE_ARGS, "--output-format", "json"],
+                    input=json.dumps(payload, ensure_ascii=False), timeout=900)
+        d = json.loads(r.stdout)
+    except subprocess.TimeoutExpired:
+        raise errors.APIError(504, {"error": {"message": "Claude Code: no answer in 15 minutes"}})
+    except ValueError:
+        d = {"is_error": True, "result": (r.stderr or r.stdout).strip() or "no output"}
+    out = parse_loose(claude_result(d, model, n))
+    print(f"{model} (Claude Code) {len(out)}/{n}줄 {time.time() - start:.1f}s (effort {effort})", flush=True)
+    return out
+
+
+#Codex (ChatGPT 구독). 지시문을 따로 넣는 자리가 없어서 지시문과 보낼 글을 한 글로 보내고, 답 모양은 --output-schema 로 고정한다
+CODEX_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["translations"], "properties": {"translations": {"type": "array", "items": {
+    "type": "object", "additionalProperties": False, "required": ["id", "text"], "properties": {"id": {"type": "integer"}, "text": {"type": "string"}}}}}}
+_codex_models = {"at": 0.0, "list": []}
+
+
+#이 ChatGPT 계정으로 쓸 수 있는 모델 (공식 Codex App Server 의 model/list). 5분 동안 기억한다
+def codex_models():
+    if _codex_models["list"] and time.time() - _codex_models["at"] < 300:
+        return _codex_models["list"]
+    out = []
+    p = subprocess.Popen([cli_exe("codex"), "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
+                         errors="replace", env=cli_env("codex"), cwd=cli_work(), creationflags=NO_WINDOW)
+    stop = lambda: subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True, creationflags=NO_WINDOW) if os.name == "nt" else p.kill()
+    timer = threading.Timer(25, stop)
+    timer.start()
+
+    def send(m):
+        p.stdin.write(json.dumps(m) + "\n")
+        p.stdin.flush()
+    try:
+        send({"method": "initialize", "id": 0, "params": {"clientInfo": {"name": "fastmanga", "title": "FastManga", "version": "1"}}})
+        for line in p.stdout:
+            try:
+                m = json.loads(line)
+            except ValueError:
+                continue
+            if m.get("id") == 0:
+                send({"method": "initialized", "params": {}})
+                send({"method": "model/list", "id": 1, "params": {}})
+            elif m.get("id") == 1:
+                out = [{"id": x.get("id") or x.get("model"), "name": x.get("displayName") or x.get("id"), "default": bool(x.get("isDefault"))}
+                       for x in (m.get("result") or {}).get("data", [])]
+                break
+    except Exception:
+        pass
+    finally:
+        timer.cancel()
+        stop()
+    if out:
+        _codex_models.update(at=time.time(), list=out)
+    return out
+
+
+def codex_cli_status():
+    try:
+        r = cli_run("codex", ["login", "status"], timeout=20)
+    except CliError:
+        return {"installed": False, "logged_in": False, "plan": None, "models": []}
+    except Exception:
+        return {"installed": True, "logged_in": False, "plan": None, "models": []}
+    text = (r.stdout + r.stderr).strip()
+    ok = r.returncode == 0 and "logged in" in text.lower()
+    return {"installed": True, "logged_in": ok, "plan": text.split("using")[-1].strip() if ok and "using" in text else None, "models": codex_models() if ok else []}
+
+
+#Codex 에 한 번 묻고 마지막 답 글을 받는다. schema = 답 모양
+def codex_run(prompt, schema, model, effort):
+    tag = f"{time.time_ns()}_{threading.get_ident()}"
+    schema_file, answer = os.path.join(cli_work(), f"codex_schema_{tag}.json"), os.path.join(cli_work(), f"codex_answer_{tag}.txt")
+    with open(schema_file, "w", encoding="utf-8") as f:
+        json.dump(schema, f)
+    #맨 끝의 "-" = 글은 표준 입력으로
+    args = ["exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only", "-C", cli_work(), "-c", f"model_reasoning_effort={effort}", "--output-schema", schema_file, "-o", answer, *(["-m", model] if model else []), "-"]
+    try:
+        r = cli_run("codex", args, input=prompt, timeout=900)
+    except subprocess.TimeoutExpired:
+        raise errors.APIError(504, {"error": {"message": "Codex: no answer in 15 minutes"}})
+    finally:
+        try:
+            os.remove(schema_file)
+        except OSError:
+            pass
+    try:
+        with open(answer, encoding="utf-8") as f:
+            text = f.read()
+        os.remove(answer)
+    except OSError:
+        text = ""
+    if r.returncode != 0 or not text.strip():
+        if not codex_cli_status()["logged_in"]:
+            raise CliError("Codex is not logged in. Run `codex` in a terminal and log in.")
+        code, msg = 502, (r.stderr.strip().splitlines() or ["no output"])[-1]
+        for line in r.stderr.splitlines():   # 마지막 "ERROR: {...}" 줄에 이유가 있다
+            if line.startswith("ERROR:"):
+                try:
+                    e = json.loads(line[6:])
+                    code, msg = e.get("status") or code, (e.get("error") or {}).get("message") or line[6:]
+                except ValueError:
+                    msg = line[6:].strip()
+        print(f"{model} (Codex) 에러 {code}", flush=True)
+        raise errors.APIError(code if isinstance(code, int) and 400 <= code < 600 else 502, {"error": {"message": f"Codex: {str(msg)[:300]}"}})
+    return text
+
+
+def codex_default(model):   # 비어 있으면 이 계정의 기본 모델 (Codex 설정 파일의 모델은 계정에서 안 받을 수 있다)
+    return model or next((m["id"] for m in codex_models() if m["default"]), None)
+
+
+def ask_codex(model, system, payload, effort="medium"):
+    n = len(payload.get("segments", []))
+    start = time.time()
+    model = codex_default(model)
+    prompt = system + "\n\nThis is a pure text task: do not run commands or read files, answer directly.\n\nInput:\n" + json.dumps(payload, ensure_ascii=False)
+    out = parse_loose(codex_run(prompt, CODEX_SCHEMA, model, effort))
+    print(f"{model} (Codex) {len(out)}/{n}줄 {time.time() - start:.1f}s (effort {effort})", flush=True)
     return out
 
 
@@ -351,6 +535,10 @@ def req(lines, source="Japanese", target="Korean", model=None, api_key=None, bas
         return ask(local_ensure(model), model, system, payload, local=True)
     if provider == "claude":
         return ask_split(lambda p: ask_claude(model, system, p, api_key, effort), payload)
+    if provider == "claude_cli":   #Claude 구독: 키 없이 Claude Code 로
+        return ask_split(lambda p: ask_claude_cli(model, system, p, effort), payload)
+    if provider == "codex":        #ChatGPT 구독: 키 없이 Codex 로
+        return ask_split(lambda p: ask_codex(model, system, p, effort), payload)
     if base_url:       #open ai gpt 등 OpenAI 호환
         return ask(base_url, model, system, payload, api_key=api_key)
     #제미나이

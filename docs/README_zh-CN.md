@@ -10,7 +10,9 @@
 
 ---
 
-文字检测、文字识别（OCR）和去字都在你电脑的显卡上本地运行。翻译使用你自己的 API 密钥，可选 Gemini、Claude、ChatGPT 或本地模型。
+文字检测、文字识别（OCR）和去字都在你电脑的显卡上本地运行。翻译使用你自己的 API 密钥，可选 Gemini、Claude、ChatGPT 或本地模型，或使用 Claude Code / Codex 订阅。
+
+0.2.8 新功能：CHAT（Claude Code · Codex）、Agent detect、Codex 绘制拟声词、遮挡画笔、工具栏、缩放、黑色模式。详见[使用说明](MANUAL_zh-CN.md)。
 
 ## 安装
 
@@ -44,9 +46,9 @@
 |---|---|---|
 | Detect | 查找文字、对话气泡和拟声词 | RF-DETR |
 | OCR | 识别每个文本框中的文字 | HAYAI OCR（可选 PaddleOCR-VL） |
-| Translate | 把页面文字发送给你选择的 LLM（默认日语 → 韩语，支持 38 种语言） | Gemini / Claude / ChatGPT / 本地 |
-| Erase | 去除原文 | LaMa |
-| Render | 用你选择的字体把译文排进气泡；拟声词会以相近的样式重新绘制 | –（拟声词使用自有模型） |
+| Translate | 把页面文字发送给你选择的 LLM（默认日语 → 韩语，支持 38 种语言） | Gemini / Claude / ChatGPT / 本地 / Claude Code / Codex |
+| Erase | 去除原文 | LaMa / FLUX.3 Klein |
+| Render | 用你选择的字体把译文排进气泡；拟声词会以相近的样式重新绘制 | 字体，拟声词也可用 Codex |
 | Export | 把完成的页面保存到文件夹 | – |
 
 ## 模型
@@ -54,7 +56,8 @@
 - 检测：[Koharu Layout RF-DETR Seg 2XL](https://huggingface.co/mayocream/koharu-layout-rfdetr-seg-2xl-1152)
 - OCR：[HAYAI OCR v2.5](https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2.5-nova)，可选 [PaddleOCR-VL](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.6-GGUF)
 - 文字蒙版：[comic-text-detector](https://github.com/dmMaze/comic-text-detector)
-- 去字：[LaMa (anime-manga-big-lama)](https://github.com/advimman/lama)
+- 拟声词蒙版：[SAM 2.1](https://huggingface.co/facebook/sam2.1-hiera-large)
+- 去字：[LaMa (anime-manga-big-lama)](https://github.com/advimman/lama)，[FLUX.3 Klein (GGUF)](https://huggingface.co/unsloth/flux-3-image-klein-GGUF)
 - 翻译：Gemini flash 系列、Claude（Sonnet / Haiku / Opus）、ChatGPT，或通过 llama.cpp 运行的本地 GGUF 模型
 
 ## 开发环境

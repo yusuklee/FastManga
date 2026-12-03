@@ -10,7 +10,9 @@
 
 ---
 
-文字の検出、読み取り（OCR）、文字消しは、お使いの PC の GPU 上でローカルに動作します。翻訳には、ご自身の API キーで Gemini、Claude、ChatGPT、またはローカルモデルを使います。
+文字の検出、読み取り（OCR）、文字消しは、お使いの PC の GPU 上でローカルに動作します。翻訳には、ご自身の API キーで Gemini、Claude、ChatGPT、またはローカルモデルを使います。Claude Code / Codex のサブスクリプションも使えます。
+
+0.2.8 の新機能：CHAT（Claude Code・Codex）、Agent detect、Codex での効果音描画、検閲ブラシ、ツールバー、拡大・縮小、ダークモード。[使い方](MANUAL_ja.md)を参照。
 
 ## インストール
 
@@ -44,9 +46,9 @@
 |---|---|---|
 | Detect | 文字、吹き出し、効果音を検出します | RF-DETR |
 | OCR | 各ボックスの文字を読み取ります | HAYAI OCR（PaddleOCR-VL も選択可） |
-| Translate | ページの文章を選んだ LLM に送ります（既定は日本語 → 韓国語、38 言語に対応） | Gemini / Claude / ChatGPT / ローカル |
-| Erase | 原文の文字を消します | LaMa |
-| Render | 選んだフォントで訳文を吹き出しに組みます。効果音は似た雰囲気で描き直します | –（効果音は独自モデル） |
+| Translate | ページの文章を選んだ LLM に送ります（既定は日本語 → 韓国語、38 言語に対応） | Gemini / Claude / ChatGPT / ローカル / Claude Code / Codex |
+| Erase | 原文の文字を消します | LaMa / FLUX.3 Klein |
+| Render | 選んだフォントで訳文を吹き出しに組みます。効果音は似た雰囲気で描き直します | フォント、効果音は Codex も可 |
 | Export | 完成したページをフォルダーに書き出します | – |
 
 ## モデル
@@ -54,7 +56,8 @@
 - 検出: [Koharu Layout RF-DETR Seg 2XL](https://huggingface.co/mayocream/koharu-layout-rfdetr-seg-2xl-1152)
 - OCR: [HAYAI OCR v2.5](https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2.5-nova)、オプションで [PaddleOCR-VL](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.6-GGUF)
 - 文字マスク: [comic-text-detector](https://github.com/dmMaze/comic-text-detector)
-- 文字消し: [LaMa (anime-manga-big-lama)](https://github.com/advimman/lama)
+- 効果音マスク: [SAM 2.1](https://huggingface.co/facebook/sam2.1-hiera-large)
+- 文字消し: [LaMa (anime-manga-big-lama)](https://github.com/advimman/lama)、[FLUX.3 Klein (GGUF)](https://huggingface.co/unsloth/flux-3-image-klein-GGUF)
 - 翻訳: Gemini flash モデル、Claude（Sonnet / Haiku / Opus）、ChatGPT、または llama.cpp で動かすローカル GGUF モデル
 
 ## 開発環境

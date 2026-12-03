@@ -83,25 +83,27 @@
     --sidebar-ring: oklch(0.708 0 0);
 }
 
+/* 블랙 모드 (설정 창의 화면 모드, 12-02): 바탕·글자·테두리만 어둡게. 주황(메인 색)은 화이트 모드와 같다 */
 .dark {
+    color-scheme: dark;          /* 드롭다운·스크롤 막대 같은 브라우저 기본 칸도 어둡게 */
     --background: oklch(0.145 0 0);
     --foreground: oklch(0.985 0 0);
     --card: oklch(0.205 0 0);
     --card-foreground: oklch(0.985 0 0);
     --popover: oklch(0.205 0 0);
     --popover-foreground: oklch(0.985 0 0);
-    --primary: oklch(0.922 0 0);
-    --primary-foreground: oklch(0.205 0 0);
+    --primary: #f2760a;
+    --primary-foreground: #ffffff;
     --secondary: oklch(0.269 0 0);
     --secondary-foreground: oklch(0.985 0 0);
     --muted: oklch(0.269 0 0);
     --muted-foreground: oklch(0.708 0 0);
-    --accent: oklch(0.269 0 0);
-    --accent-foreground: oklch(0.985 0 0);
+    --accent: #3a2412;
+    --accent-foreground: #fdba74;
     --destructive: oklch(0.704 0.191 22.216);
-    --border: oklch(1 0 0 / 10%);
-    --input: oklch(1 0 0 / 15%);
-    --ring: oklch(0.556 0 0);
+    --border: oklch(1 0 0 / 14%);
+    --input: oklch(1 0 0 / 18%);
+    --ring: #f2760a;
     --chart-1: oklch(0.87 0 0);
     --chart-2: oklch(0.556 0 0);
     --chart-3: oklch(0.439 0 0);
@@ -115,6 +117,12 @@
     --sidebar-accent-foreground: oklch(0.985 0 0);
     --sidebar-border: oklch(1 0 0 / 10%);
     --sidebar-ring: oklch(0.556 0 0);
+}
+
+/* CHAT 가운데의 Claude 그림: 위아래로 천천히 둥실거린다 (chat.tsx) */
+@keyframes chat-bob {
+    0%, 100% { transform: translateY(-2px); }
+    50% { transform: translateY(2px); }
 }
 
 @layer base {

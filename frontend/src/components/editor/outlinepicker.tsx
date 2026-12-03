@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { HexColorInput, HexColorPicker } from "react-colorful";
+import { NumInput } from "./numinput";
 
 const POP_H = 250;   //창 높이 (px, 대략). 아래 자리가 모자라면 버튼 위에 띄운다
 
@@ -33,7 +34,7 @@ export function OutlinePicker({ color, edge, onColor, onEdge, title }: {
           </div>
           <label className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground">
             Thickness
-            <input type="number" data-edge min={0} max={20} step={0.1} value={edge} onChange={(e) => onEdge(e.target.value === "" ? undefined : Math.max(0, Number(e.target.value)))}
+            <NumInput data-edge min={0} max={20} step={0.1} value={edge} onValue={onEdge}
               className="h-7 w-16 rounded-md border bg-background px-1.5 text-sm text-foreground outline-none focus:border-primary" title="Outline thickness (px). 0 = no outline" />
             px
           </label>

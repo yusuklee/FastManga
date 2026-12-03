@@ -12,12 +12,40 @@ type Lang = string; //Gemini 에 그대로 넘기는 영어 언어명
 //localModel 은 앱이 직접 받아 이 PC 에서 돌리는 모델 (백엔드 Process/local_llm.py)
 //키들은 설정과 따로 localStorage 에 저장한다
 export type Provider = "gemini" | "chatgpt" | "claude" | "openai" | "local";
+export type Via = "api" | "claudecode" | "codex";   //번역 방식 (12-01): api = 아래 provider 와 키, claudecode·codex = 이 PC 에 깔린 Claude Code·Codex 의 구독 로그인 (키 없음)
+export const VIAS: { id: Via; label: string }[] = [{ id: "api", label: "API" }, { id: "claudecode", label: "Claude Code" }, { id: "codex", label: "Codex" }];
+export const CLAUDE_CODE_MODELS = ["sonnet", "haiku", "opus", "fable"];   //Claude Code 의 모델 별명: 버전 없이 적으면 Claude Code 가 그 계열의 최신 모델로 보낸다
 export type OcrModel = "paddle" | "hayai";
-export type InpaintModel = "lama" | "flux";   //글자를 지우는 모델. flux = FLUX.3 Klein (처음 고를 때 받는다)
+export type InpaintModel = "lama" | "flux";   //글자를 지우는 모델. flux = FLUX.3 Klein (처음 고를 때 받는다). Codex 는 설정에서 뺐다 (12-02: 효과음 그리기가 Codex 면 그 상자는 지우기까지 Codex 가 한 번에 한다)
+export type RenderMethod = "font" | "codex";   //효과음을 그리는 방식. codex = 원본 상자를 보내 원문을 지우고 번역문을 원문 스타일로 쓰게 한다 (그 상자는 지우지 않는다)
+export type EraseModel = "lama" | "flux";   //TEXT 칸 Erase 가 쓰는 모델 (12-03: Codex 를 빼고 LaMa 를 넣음)
+export type ChatWith = "claudecode" | "codex";   //CHAT 의 상대: 이 PC 에 깔린 Claude Code 또는 Codex
+//글자 크기 분류: 글자 크기 ÷ 쪽 폭이 5% 이상 = large (큰 글씨), 나머지(크기를 모를 때 포함) = small (작은 글씨)
+export type SizeClass = "large" | "small";
+export const SIZES: SizeClass[] = ["large", "small"];
+export const SIZE_LABEL: Record<SizeClass, string> = { large: "Big text", small: "Small text" };
+export const sizeClass = (size: number | undefined, pageW: number): SizeClass => (size && pageW && size / pageW >= 0.05 ? "large" : "small");
 export type Effort = "low" | "medium" | "high";
 export const EFFORTS: Effort[] = ["low", "medium", "high"];
+//효과음 Codex 그리기 (12-03): 맡는 모델(비면 gpt-6-astra) · 생각 수준 · 그림 모델. 서버가 생각 수준은 xhigh·max 까지 받는다. 그림 모델 칸은 서버가 안 보는 것 같다 (없는 이름도 그려 줌)
+export const RENDER_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+export const IMAGE_MODELS = [{ id: "gpt-image-2.6-flare", name: "Flare (fast)" }, { id: "gpt-image-2.6-sunburst", name: "Sunburst (best)" }] as const;
+export const IMAGE_QUALITIES = ["auto", "low", "medium", "high", "max"] as const;   //그림 품질 (12-03)
+export type CodexSet = { image: (typeof IMAGE_MODELS)[number]["id"]; quality: (typeof IMAGE_QUALITIES)[number] };   //Render 톱니바퀴 · 효과음 그리기 Codex: 그림 모델 · Quality
+export type CodexHost = { model: string; effort: (typeof RENDER_EFFORTS)[number] };   //Codex 그림 요청을 맡는 모델과 생각 수준 (설정 창, 기본 gpt-6.2-sol · high)
 export type AppSettings = {
-  source: Lang; target: Lang; calls: "auto" | number; ocr: OcrModel; inpaint: InpaintModel; ui: UiLang; sfxBig: string; sfxSmall: string;   //sfxBig·sfxSmall: 효과음 Auto 의 큰 글씨·작은 글씨 폰트 (비면 언어 기본값)   //ui: 설정 창의 화면 언어
+  source: Lang; target: Lang; pagesPerCall: number; ocr: OcrModel; ui: UiLang;   //pagesPerCall: 번역 요청 한 번에 보내는 쪽 수   //ui: 설정 창의 화면 언어
+  theme: "light" | "dark";   //화면 모드 (12-02): light = 화이트 모드(기본), dark = 블랙 모드. html 에 dark 클래스를 붙여 index.css 의 색 묶음을 바꾼다
+  //효과음 글자 크기(큰·작은)마다 고른다 (12-01). renderBy = 효과음을 그리는 방식, renderFont = 그 크기의 효과음 폰트 (비면 언어 기본값. 효과음 폰트가 Auto 일 때 쓴다)
+  inpaintWith: InpaintModel; brushWith: InpaintModel;   //지우기 모델 하나 (12-03, 큰·작은 글씨로 나누던 것을 합침) · 지우기 붓의 모델 (붓 옆에서 고른다)
+  renderBy: Record<SizeClass, RenderMethod>; renderFont: Record<SizeClass, string>;
+  eraseWith: EraseModel;   //TEXT 칸의 Erase 버튼이 쓰는 모델. 버튼 옆 톱니바퀴로 고른다
+  renderWith: RenderMethod;   //TEXT 칸의 Render 버튼이 쓰는 방식. 버튼 옆 톱니바퀴로 고른다
+  renderCodex: CodexSet;   //효과음을 Codex 로 그릴 때의 그림 모델 · Quality. 설정 창과 Render 톱니바퀴가 같은 값을 쓴다
+  codexHost: CodexHost;   //Codex 그림 요청을 맡는 모델 · 생각 수준 (설정 창 Models 탭)
+  chatWith: ChatWith; chatModel: string; chatCodexModel: string; chatEffort: Effort;
+  //CHAT 칸: 누구와(claudecode · codex), Claude Code 모델(별명), Codex 모델(비면 계정 기본), 생각 수준. CHAT 칸의 톱니바퀴로 고른다
+  via: Via; claudeCodeModel: string; codexModel: string; codexEffort: Effort;   //claudeCodeModel: CLAUDE_CODE_MODELS 의 별명. codexModel: 비면 그 ChatGPT 계정의 기본 모델
   provider: Provider; model: string; model2: string; gptModel: string; claudeModel: string; claudeEffort: Effort; openaiUrl: string; openaiModel: string; localModel: string;
   apiKey: string; gptKey: string; claudeKey: string; openaiKey: string;
   seen: string[];   //이미 본 설명창 (guide.tsx 의 GuideId, 11-30). 한 번 본 것은 다시 안 띄운다
@@ -38,6 +66,20 @@ const FIELDS = {
   claude: { model: "claudeModel", key: "claudeKey" },
 } as const;
 
+//구독 방식: 이 PC 의 Claude Code / Codex 가 깔려 있는지·로그인돼 있는지 (백엔드 /claude_cli/status, /codex_cli/status). Codex 는 이 계정의 모델 목록도 같이 온다
+export type CliState = { installed: boolean; logged_in: boolean; plan: string | null; models: { id: string; name: string; default: boolean }[] };
+function CliStatus({ t, kind, onState }: { t: (s: string, vars?: Record<string, string | number>) => string; kind: "claude" | "codex"; onState?: (s: CliState) => void }) {
+  const [st, setSt] = useState<CliState | null>(null);
+  const name = kind === "claude" ? "Claude Code" : "Codex";
+  useEffect(() => {
+    const none = { installed: false, logged_in: false, plan: null, models: [] };
+    fetch(`${API}/${kind}_cli/status`).then((r) => r.json()).catch(() => none).then((s: CliState) => { setSt(s); onState?.(s); });
+  }, [kind]);
+  const ok = !!st?.logged_in;
+  const text = !st ? t("Checking {name}...", { name }) : !st.installed ? t("{name} is not installed on this PC.", { name }) : !st.logged_in ? t("{name} is not logged in. Run `{cmd}` in a terminal and log in.", { name, cmd: kind }) : t("{name}: logged in ({plan})", { name, plan: st.plan ?? "?" });
+  return <p data-cli-status={!st ? "checking" : ok ? "ok" : "no"} className={`mt-3 text-[11px] font-medium ${!st ? "text-muted-foreground" : ok ? "text-green-600" : "text-red-500"}`}>{text}</p>;
+}
+
 export const LOCAL_MODELS: { id: string; name: string; size: string }[] = [
   { id: "qwen3.5-9b", name: "Qwen 3.5 9B", size: "5.7 GB" },
   { id: "qwen3.5-9b-uncensored", name: "Qwen 3.5 9B Uncensored", size: "5.6 GB" },
@@ -51,23 +93,27 @@ export const LOCAL_MODELS: { id: string; name: string; size: string }[] = [
   { id: "gemma4-31b-it", name: "Gemma 4 31B Instruct", size: "17 GB" },
 ];
 
+export const PAGES_PER_CALL = 30;   //번역 요청 한 번에 보내는 쪽 수의 기본값
 export const DEFAULT_SETTINGS: AppSettings = {
-  source: "Japanese", target: "Korean", calls: "auto", ocr: "hayai", inpaint: "lama", ui: defaultUi(), sfxBig: "", sfxSmall: "",
+  source: "Japanese", target: "Korean", pagesPerCall: PAGES_PER_CALL, ocr: "hayai", ui: defaultUi(), theme: "light",
+  inpaintWith: "lama", brushWith: "lama", renderBy: { large: "font", small: "font" }, renderFont: { large: "", small: "" }, eraseWith: "flux", renderWith: "font", renderCodex: { image: "gpt-image-2.6-flare", quality: "auto" }, codexHost: { model: "gpt-6.2-sol", effort: "high" },
+  chatWith: "claudecode", chatModel: "sonnet", chatCodexModel: "", chatEffort: "low",
+  via: "api", claudeCodeModel: "sonnet", codexModel: "", codexEffort: "medium",
   provider: "gemini", model: "gemini-3.5-flash-lite", model2: "gemini-3.6-flash", gptModel: "gpt-6-luna", claudeModel: "claude-sonnet-5-5", claudeEffort: "medium", openaiUrl: "", openaiModel: "", localModel: "gemma4-12b-it",
   apiKey: "", gptKey: "", claudeKey: "", openaiKey: "",
   seen: [], keys: {},
 };
 
-export const translateTarget = (s: AppSettings): { model: string; model2?: string; baseUrl?: string; local?: boolean; provider?: "claude"; effort?: Effort; headers: Record<string, string> } => {
+export const translateTarget = (s: AppSettings): { model: string; model2?: string; baseUrl?: string; local?: boolean; provider?: "claude" | "claude_cli" | "codex"; effort?: Effort; headers: Record<string, string> } => {
   const key = (k: string): Record<string, string> => (k ? { "X-Api-Key": k } : {});
+  if (s.via === "claudecode") return { model: s.claudeCodeModel, provider: "claude_cli", effort: s.claudeEffort, headers: {} };   //구독: 키를 안 보낸다
+  if (s.via === "codex") return { model: s.codexModel, provider: "codex", effort: s.codexEffort, headers: {} };
   if (s.provider === "chatgpt") return { model: s.gptModel, baseUrl: PROVIDERS.chatgpt.url, headers: key(s.gptKey) };
   if (s.provider === "claude") return { model: s.claudeModel, provider: "claude", effort: s.claudeEffort, headers: key(s.claudeKey) };
   if (s.provider === "openai") return { model: s.openaiModel, baseUrl: s.openaiUrl, headers: key(s.openaiKey) };
   if (s.provider === "local") return { model: s.localModel, local: true, headers: {} };
   return { model: s.model, model2: s.model2, headers: key(s.apiKey) };   //Gemini: model 이 실패(429·5xx)하면 model2 로
 };
-export const PAGES_PER_CALL = 30;
-const CALL_PRESETS = ["auto", 1, 2, 5] as const;
 
 //설정은 브라우저 localStorage 에 남긴다 (앱을 껐다 켜도 유지). API 키는 따로 저장
 const SETTINGS_STORAGE = "manga_settings";
@@ -174,6 +220,30 @@ function ShortcutSettings({ keys, onChange, t }: { keys: Record<string, string>;
 
 const selectCls = "h-8 rounded-lg border bg-background px-2 text-sm outline-none hover:bg-muted focus:border-primary focus:ring-2 focus:ring-primary/20";
 
+//한 줄: 이름 + 오른쪽에 드롭다운들 (여러 개면 세로로 쌓인다. 예: Codex 를 고르면 그 아래에 모델·생각 수준)
+function PickRow({ label, children }: { label: React.ReactNode; children: React.ReactNode }) {
+  return (
+    <div className="flex items-start justify-between gap-4 py-1.5 text-sm">
+      <span className="pt-1.5">{label}</span>
+      <span className="flex w-64 min-w-0 flex-col gap-1.5">{children}</span>
+    </div>
+  );
+}
+
+//효과음 그리기 Codex 를 골랐을 때의 두 칸: 그림 모델 · Quality
+function CodexPick({ name, value, onChange }: { name: string; value: CodexSet; onChange: (patch: Partial<CodexSet>) => void }) {
+  return (
+    <>
+      <select data-codex-image={name} className={`${selectCls} w-full`} value={value.image} onChange={(e) => onChange({ image: e.target.value as CodexSet["image"] })}>
+        {IMAGE_MODELS.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+      </select>
+      <select data-codex-quality={name} className={`${selectCls} w-full`} value={value.quality} onChange={(e) => onChange({ quality: e.target.value as CodexSet["quality"] })}>
+        {IMAGE_QUALITIES.map((m) => <option key={m} value={m}>Quality {m}</option>)}
+      </select>
+    </>
+  );
+}
+
 //영역 안의 한 묶음: 제목 + 설명 + 내용
 function Section({ title, hint, children }: { title: string; hint?: string; children: React.ReactNode }) {
   return (
@@ -216,6 +286,33 @@ function KeyInput({ value, placeholder, onChange, t }: { value: string; placehol
   );
 }
 
+//칸 이름 옆 작은 ? (12-03, 사용자 요청): 마우스를 올리면(또는 눌러 포커스) 설명 상자가 뜬다
+function Help({ text }: { text: string }) {
+  return (
+    <span data-help-tip tabIndex={0} className="group relative inline-flex h-4 w-4 cursor-help items-center justify-center rounded border text-[10px] leading-none text-muted-foreground outline-none hover:bg-muted">
+      ?
+      <span className="absolute left-5 top-0 z-50 hidden w-60 rounded-lg border bg-popover p-2 text-xs font-normal leading-snug text-popover-foreground shadow-md group-hover:block group-focus:block">{text}</span>
+    </span>
+  );
+}
+
+//Codex 그림 요청을 맡는 모델(그 ChatGPT 계정의 목록)과 생각 수준 (12-03)
+function HostPick({ value, onChange }: { value: CodexHost; onChange: (patch: Partial<CodexHost>) => void }) {
+  const [models, setModels] = useState<{ id: string; name: string }[]>([]);
+  useEffect(() => { fetch(`${API}/codex_cli/status`).then((r) => r.json()).then((st) => setModels(st.models ?? [])).catch(() => {}); }, []);
+  const shown = value.model && !models.some((m) => m.id === value.model) ? [...models, { id: value.model, name: value.model }] : models;
+  return (
+    <>
+      <select data-codex-host className={`${selectCls} w-full`} value={value.model} onChange={(e) => onChange({ model: e.target.value })}>
+        {shown.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+      </select>
+      <select data-codex-host-effort className={`${selectCls} w-full`} value={value.effort} onChange={(e) => onChange({ effort: e.target.value as CodexHost["effort"] })}>
+        {RENDER_EFFORTS.map((m) => <option key={m} value={m}>{m}</option>)}
+      </select>
+    </>
+  );
+}
+
 export const SettingsDialog = memo(function SettingsDialog({
   open,
   settings,
@@ -223,9 +320,6 @@ export const SettingsDialog = memo(function SettingsDialog({
   fontSample,
   font,
   onFont,
-  sfxFonts,
-  sfxFont,
-  onSfxFont,
   autoFonts,
   autoDefaults,
   onChange,
@@ -241,9 +335,6 @@ export const SettingsDialog = memo(function SettingsDialog({
   fontSample?: string; //폰트 목록의 견본 글 (번역 언어에 맞춘 것)
   font: FontChoice;
   onFont: (f: FontChoice) => void;
-  sfxFonts: FontChoice[]; //효과음 글꼴 선택지 (번역 언어 묶음의 폰트)
-  sfxFont: FontChoice;
-  onSfxFont: (f: FontChoice) => void;
   autoFonts?: FontChoice[]; //효과음 Auto 의 큰 글씨·작은 글씨 폰트 선택지 (번역 언어의 묶음)
   autoDefaults?: { big: string; small: string }; //그 언어의 기본값
   onChange: (s: AppSettings) => void;
@@ -255,8 +346,8 @@ export const SettingsDialog = memo(function SettingsDialog({
 }) {
   const [tab, setTab] = useState<Tab>("language");
   useEffect(() => { if (open && needKey) setTab("models"); }, [open, needKey]);
-  const [customCalls, setCustomCalls] = useState(typeof settings.calls === "number" && !CALL_PRESETS.includes(settings.calls as never));
-  const [customStr, setCustomStr] = useState(typeof settings.calls === "number" ? String(settings.calls) : "3");
+  const [codexModels, setCodexModels] = useState<{ id: string; name: string }[]>([]);
+  const [perStr, setPerStr] = useState(String(settings.pagesPerCall));   //쪽 수 칸에 치는 중인 글 (지우고 다시 칠 수 있게 따로 둔다)
 
   //✕·Esc·바깥 클릭으로 나갈 때: 바뀐 게 있으면 저장할지 묻고, 없으면 그냥 닫는다
   const [ask, setAsk] = useState(false);
@@ -308,6 +399,14 @@ export const SettingsDialog = memo(function SettingsDialog({
               </Section>
             )}
             {tab === "language" && (
+              <Section title={t("Theme")}>
+                <select data-theme className={`${selectCls} w-64`} value={settings.theme} onChange={(e) => set({ theme: e.target.value as AppSettings["theme"] })}>
+                  <option value="dark">Black</option>   {/* 이름은 언어와 상관없이 Black · White (사용자가 정함, 12-02) */}
+                  <option value="light">White</option>
+                </select>
+              </Section>
+            )}
+            {tab === "language" && (
               <Section title={t("Translation direction")}>
                 <div className="flex items-end gap-2">
                   <div className="min-w-0 flex-1">
@@ -336,25 +435,6 @@ export const SettingsDialog = memo(function SettingsDialog({
               <Section title={t("Font")} hint={t("Fonts used to draw the translated text. Dialogue and sound effects are set separately.")}>
                 <p className="mb-1 text-[11px] font-medium text-muted-foreground">{t("Dialogue")}</p>
                 <FontPicker fonts={fonts} value={font} onChange={onFont} title={t("Choose a font")} sample={fontSample} inline />
-                <p className="mb-1 mt-3 text-[11px] font-medium text-muted-foreground">{t("Sound effects")}</p>
-                <FontPicker fonts={sfxFonts} value={sfxFont} onChange={onSfxFont} title={t("Choose a font")} sample={fontSample} inline />
-                {sfxFont.family === "Auto" && autoFonts && autoDefaults && (() => {   //Auto 일 때: 큰 글씨·작은 글씨에 쓸 폰트를 고른다 (11-28). 언어 기본값을 고르면 비워 둔다
-                  const pickerFor = (key: "sfxBig" | "sfxSmall", def: string, label: string) => {
-                    const name = settings[key] || def;
-                    return (
-                      <div className="min-w-0 flex-1">
-                        <p className="mb-1 text-[11px] font-medium text-muted-foreground">{t(label)}</p>
-                        <FontPicker fonts={autoFonts} value={autoFonts.find((f) => f.family === name) ?? { family: name }} onChange={(f) => set({ [key]: f.family === def ? "" : f.family })} title={t("Choose a font")} sample={fontSample} inline />
-                      </div>
-                    );
-                  };
-                  return (
-                    <>
-                      <div className="mt-2 flex gap-2">{pickerFor("sfxBig", autoDefaults.big, "Big text")}{pickerFor("sfxSmall", autoDefaults.small, "Small text")}</div>
-                      <p className="mt-1.5 text-[11px] text-muted-foreground">{t("Auto draws large sound effects (letters 5% of the page width or more) with the big text font and the rest with the small text font.")}</p>
-                    </>
-                  );
-                })()}
               </Section>
             )}
 
@@ -366,13 +446,71 @@ export const SettingsDialog = memo(function SettingsDialog({
                     <option value="hayai">HAYAI OCR</option>
                   </select>
                 </Section>
-                <Section title={t("Inpainting model")} hint={t("FLUX.3 Klein erases text over artwork more cleanly, but takes about 10 seconds per piece and needs about 9 GB of GPU memory. It downloads about 8 GB the first time.")}>
-                  <select className={`${selectCls} w-64`} value={settings.inpaint} onChange={(e) => set({ inpaint: e.target.value as InpaintModel })}>
+                <Section title={t("Inpainting model")}>
+                  <select data-inpaint-with className={`${selectCls} w-64`} value={settings.inpaintWith} onChange={(e) => set({ inpaintWith: e.target.value as InpaintModel })}>
                     <option value="lama">LaMa</option>
                     <option value="flux">FLUX.3 Klein</option>
                   </select>
                 </Section>
+                <Section title={t("Sound effect rendering")}>
+                  {SIZES.map((z) => {
+                    const def = autoDefaults ? (z === "large" ? autoDefaults.big : autoDefaults.small) : "";
+                    const name = settings.renderFont[z] || def;
+                    return (
+                      <PickRow key={z} label={t(SIZE_LABEL[z])}>
+                        <select data-render-by={z} className={`${selectCls} w-full`} value={settings.renderBy[z]} onChange={(e) => set({ renderBy: { ...settings.renderBy, [z]: e.target.value as RenderMethod } })}>
+                          <option value="font">{t("Font")}</option>
+                          <option value="codex">Codex</option>
+                        </select>
+                        {settings.renderBy[z] === "font" && autoFonts && (
+                          <span data-render-font={z} className="min-w-0">
+                            <FontPicker fonts={autoFonts} value={autoFonts.find((f) => f.family === name) ?? { family: name }} onChange={(f) => set({ renderFont: { ...settings.renderFont, [z]: f.family === def ? "" : f.family } })} title={t("Choose a font")} sample={fontSample} inline />
+                          </span>
+                        )}
+                        {settings.renderBy[z] === "codex" && <CodexPick name={`render-${z}`} value={settings.renderCodex} onChange={(c) => set({ renderCodex: { ...settings.renderCodex, ...c } })} />}
+                      </PickRow>
+                    );
+                  })}
+                  <PickRow label={<span className="inline-flex items-center gap-1">{t("Codex host model")}<Help text={t("The Codex model that takes the drawing request and hands it to the image model (Flare / Sunburst). The image model does the drawing, so this setting matters little. The default is fine.")} /></span>}>
+                    <HostPick value={settings.codexHost} onChange={(c) => set({ codexHost: { ...settings.codexHost, ...c } })} />
+                  </PickRow>
+                </Section>
                 <Section title={t("Translation model")}>
+                  <Row label={t("Method")}>
+                    <select data-via className={`${selectCls} w-64`} value={settings.via} onChange={(e) => set({ via: e.target.value as Via })}>
+                      {VIAS.map((v) => <option key={v.id} value={v.id}>{v.label}</option>)}
+                    </select>
+                  </Row>
+                  {settings.via === "claudecode" ? (
+                    <>
+                      <Row label={t("Model")}>
+                        <select data-claudecode-model className={`${selectCls} w-64`} value={settings.claudeCodeModel} onChange={(e) => set({ claudeCodeModel: e.target.value })}>
+                          {CLAUDE_CODE_MODELS.map((m) => <option key={m} value={m}>{m}</option>)}
+                        </select>
+                      </Row>
+                      <Row label={t("Effort")}>
+                        <select className={`${selectCls} w-64`} value={settings.claudeEffort} onChange={(e) => set({ claudeEffort: e.target.value as Effort })}>
+                          {EFFORTS.map((m) => <option key={m} value={m}>{t(m)}</option>)}
+                        </select>
+                      </Row>
+                      <CliStatus key="claude" t={t} kind="claude" />   {/* key: 방식을 바꾸면 새로 만들어서, 앞 프로그램의 상태가 잠깐 남아 보이지 않게 한다 */}
+                    </>
+                  ) : settings.via === "codex" ? (
+                    <>
+                      <Row label={t("Model")}>
+                        <select data-codex-model className={`${selectCls} w-64`} value={settings.codexModel} onChange={(e) => set({ codexModel: e.target.value })}>
+                          <option value="">{t("default")}</option>
+                          {[...codexModels, ...(settings.codexModel && !codexModels.some((m) => m.id === settings.codexModel) ? [{ id: settings.codexModel, name: settings.codexModel }] : [])].map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+                        </select>
+                      </Row>
+                      <Row label={t("Effort")}>
+                        <select className={`${selectCls} w-64`} value={settings.codexEffort} onChange={(e) => set({ codexEffort: e.target.value as Effort })}>
+                          {EFFORTS.map((m) => <option key={m} value={m}>{t(m)}</option>)}
+                        </select>
+                      </Row>
+                      <CliStatus key="codex" t={t} kind="codex" onState={(s) => setCodexModels(s.models)} />
+                    </>
+                  ) : (<>
                   <Row label={t("Provider")}>
                     <select className={`${selectCls} w-64`} value={settings.provider} onChange={(e) => set({ provider: e.target.value as Provider })}>
                       {(Object.keys(PROVIDERS) as Provider[]).map((p) => <option key={p} value={p}>{PROVIDERS[p].label}</option>)}
@@ -453,32 +591,19 @@ export const SettingsDialog = memo(function SettingsDialog({
                       </>
                     );
                   })()}
-                  <Row label={t("API calls")}>
-                    <select
-                      className={selectCls}
-                      value={customCalls ? "custom" : String(settings.calls)}
-                      onChange={(e) => {
-                        const v = e.target.value;
-                        if (v === "custom") { setCustomCalls(true); set({ calls: Math.max(1, Number(customStr) || 1) }); }
-                        else { setCustomCalls(false); set({ calls: v === "auto" ? "auto" : Number(v) }); }
-                      }}
-                    >
-                      {CALL_PRESETS.map((c) => <option key={String(c)} value={String(c)}>{c === "auto" ? t("auto") : String(c)}</option>)}
-                      <option value="custom">{t("custom")}</option>
-                    </select>
-                    {customCalls && (
-                      <input
-                        className={`${selectCls} w-16 text-right`}
-                        type="number"
-                        min={1}
-                        value={customStr}
-                        onChange={(e) => { setCustomStr(e.target.value); const n = Number(e.target.value); if (n >= 1) set({ calls: Math.round(n) }); }}
-                      />
-                    )}
+                  </>)}
+                  <Row label={t("Pages per API call")}>
+                    <input
+                      data-pages-per-call
+                      className={`${selectCls} w-20 text-right`}
+                      type="number"
+                      min={1}
+                      value={perStr}
+                      onChange={(e) => { setPerStr(e.target.value); const n = Number(e.target.value); if (n >= 1) set({ pagesPerCall: Math.round(n) }); }}
+                      onBlur={() => setPerStr(String(settings.pagesPerCall))}
+                    />
+                    <span className="text-muted-foreground">{t("pages")}</span>
                   </Row>
-                  <p className="text-[11px] text-muted-foreground">
-                    {t("How many API calls PROCESS ALL uses. 1 = send all text in one call, 2 = split it into two calls. auto = 1 call per {n} pages.", { n: PAGES_PER_CALL })}
-                  </p>
                 </Section>
               </>
             )}

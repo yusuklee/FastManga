@@ -94,6 +94,7 @@ def detail(meta):
         ],
         "contents": meta.get("contents", {}),
         "erased": {f: f"{base}/file/erased/{f}.png" for f in meta.get("erased", [])},
+        "censor": {f: f"{base}/file/censor/{f}.png" for f in meta.get("censor", [])},   # 검열 붓으로 가린 자리 (12-03)
     }
 
 
@@ -245,9 +246,56 @@ def delete_erased(name: str, file: str):
     return {"ok": True}
 
 
+#검열 붓 (12-03): 쪽마다 가린 자리 PNG (검은 칸 = 가림, 투명 = 그대로). 에이전트·Codex 에 그림을 보낼 때 이 자리를 칠해서 보내고 받은 그림에는 원본을 다시 붙인다
+@router.put("/{name}/censor/{file}")
+async def put_censor(name: str, file: str, request: Request):
+    d = project_dir(name)
+    data = await request.body()
+    if not data[1:4] == b"PNG":
+        raise HTTPException(400, "expected PNG")
+    with project_lock(name):
+        meta = load_meta(d)
+        if not any(p["file"] == file for p in meta["pages"]):
+            raise HTTPException(404, "page not in project")
+        os.makedirs(os.path.join(d, "censor"), exist_ok=True)
+        path = os.path.join(d, "censor", file + ".png")
+        with open(path + ".tmp", "wb") as f:
+            f.write(data)
+        os.replace(path + ".tmp", path)
+        if file not in meta.setdefault("censor", []):
+            meta["censor"].append(file)
+        save_meta(d, meta)
+    return {"url": f"/projects/{meta['name']}/file/censor/{file}.png"}
+
+
+@router.delete("/{name}/censor/{file}")
+def delete_censor(name: str, file: str):
+    d = project_dir(name)
+    with project_lock(name):
+        meta = load_meta(d)
+        path = os.path.join(d, "censor", file + ".png")
+        if os.path.isfile(path):
+            os.remove(path)
+        if file in meta.get("censor", []):
+            meta["censor"].remove(file)
+        save_meta(d, meta)
+    return {"ok": True}
+
+
+#가린 자리 (bool 배열, 쪽 크기) 또는 None
+def censor_of(d, file):
+    path = os.path.join(d, "censor", file + ".png")
+    if not os.path.isfile(path):
+        return None
+    import numpy as np
+    from PIL import Image
+    a = np.array(Image.open(path).convert("RGBA"))[:, :, 3] > 0
+    return a if a.any() else None
+
+
 @router.get("/{name}/file/{kind}/{file}")
 def get_file(name: str, kind: str, file: str):
-    if kind not in ("pages", "erased") or "/" in file or "\\" in file or ".." in file:
+    if kind not in ("pages", "erased", "censor") or "/" in file or "\\" in file or ".." in file:
         raise HTTPException(400, "bad path")
     path = os.path.join(project_dir(name), kind, file)
     if not os.path.isfile(path):

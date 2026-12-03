@@ -1,7 +1,9 @@
 import { memo, useEffect, useRef, useState } from "react";
-import { charOf, type CharStyle, type Content, type FontChoice } from "../../Project";
+import { charOf, unmoved, type CharStyle, type Content, type FontChoice } from "../../Project";
 import { FontPicker } from "./fontpicker";
 import { OutlinePicker } from "./outlinepicker";
+import { NumInput } from "./numinput";
+import { IMAGE_MODELS, IMAGE_QUALITIES, type CodexSet } from "./settings";
 
 const PAGE_FONT: FontChoice = { family: "Page font" }; //상자 폰트 안 정함 = 설정의 폰트
 
@@ -18,6 +20,47 @@ export function flipPatch(c: Content, f: { v?: boolean; box?: number[] } | undef
 }
 
 //오른쪽 글자 목록. 항목을 누르면 원문과 번역문 입력칸이 펼쳐진다
+//버튼 + 톱니바퀴 (12-01): 버튼은 고른 글자에 그 일을 하고, 톱니바퀴는 그때 쓸 방식을 고르는 작은 창을 연다
+//  render = 다시 그리기 (Font = 설정의 폰트로 / Codex). Codex 를 고르면 그 아래에 Codex 의 모델과 생각 수준 칸이 뜬다. erase = 다시 지우기 (LaMa / FLUX, 12-03 에 Codex 를 빼고 LaMa 를 넣음)
+const GEAR = {
+  erase: { label: "Erase", names: { lama: "LaMa", flux: "FLUX.3 Klein" }, tip: (n: string) => `Erase this text again with ${n}` },
+  render: { label: "Render", names: { font: "Font", codex: "Codex" }, tip: (n: string) => (n === "Font" ? "Draw this text again with the font from Settings" : `Draw this text again with ${n}`) },
+} as const;
+const gearPick = "h-7 rounded border bg-background px-1 text-xs outline-none hover:bg-muted";
+function GearButton<K extends keyof typeof GEAR>({ kind, className, value, onPick, codex, onCodex, onRun }: {
+  kind: K; className: string; value: keyof (typeof GEAR)[K]["names"] & string; onPick?: (m: keyof (typeof GEAR)[K]["names"] & string) => void;
+  codex?: CodexSet; onCodex?: (patch: Partial<CodexSet>) => void; onRun: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const g = GEAR[kind], names = g.names as Record<string, string>, set: CodexSet = codex ?? { image: "gpt-image-2.6-flare", quality: "auto" };
+  const now = names[value] + (value === "codex" ? ` · ${set.image.replace("gpt-image-", "")} · ${set.quality}` : "");
+  return (
+    <span className={`relative inline-flex ${className}`}>
+      <button type="button" {...{ [kind === "erase" ? "data-advanced-erase" : "data-render"]: "" }} className="h-8 rounded-l-lg border bg-background px-2 text-xs hover:bg-muted" onClick={onRun} title={g.tip(names[value])}>{g.label}</button>
+      <button type="button" {...{ [`data-${kind}-gear`]: "" }} className="flex h-8 w-6 items-center justify-center rounded-r-lg border border-l-0 bg-background text-muted-foreground hover:bg-muted" onClick={() => setOpen(!open)} title={`${g.label} uses ${now}`}>
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round"><circle cx="12" cy="12" r="3.4" /><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1l2.1-2.1M17 7l2.1-2.1" /></svg>
+      </button>
+      {open && (
+        <span {...{ [`data-${kind}-menu`]: "" }} className="absolute left-0 top-9 z-20 flex w-44 flex-col gap-1.5 rounded-lg border bg-background p-2 shadow-md">
+          <select {...{ [`data-${kind}-method`]: "" }} className={gearPick} value={value} onChange={(e) => onPick?.(e.target.value as typeof value)}>
+            {Object.keys(names).map((m) => <option key={m} value={m}>{names[m]}</option>)}
+          </select>
+          {value === "codex" && (
+            <>
+              <select {...{ [`data-${kind}-image`]: "" }} className={gearPick} value={set.image} onChange={(e) => onCodex?.({ image: e.target.value as CodexSet["image"] })}>
+                {IMAGE_MODELS.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+              </select>
+              <select {...{ [`data-${kind}-quality`]: "" }} className={gearPick} value={set.quality} onChange={(e) => onCodex?.({ quality: e.target.value as CodexSet["quality"] })}>
+                {IMAGE_QUALITIES.map((m) => <option key={m} value={m}>Quality {m}</option>)}
+              </select>
+            </>
+          )}
+        </span>
+      )}
+    </span>
+  );
+}
+
 export const Text = memo(function Text({
   contents,
   fonts,
@@ -28,12 +71,19 @@ export const Text = memo(function Text({
   onEditMany,
   onEdit,
   onRemove,
-  onRestore,
   onAdvancedErase,
+  eraseWith,
+  onEraseWith,
+  onRender,
+  renderWith,
+  onRenderWith,
+  renderCodex,
+  onRenderCodex,
   onWarp,
   onEditChar,
   current,
   onCollapse,
+  onChat,
 }: {
   contents: Content[];
   fonts: FontChoice[]; //상자별 폰트 선택지 (번역 언어의 폰트 묶음)
@@ -43,13 +93,19 @@ export const Text = memo(function Text({
   onSelectAll: (ids: number[]) => void; //한 번에 고르기 (All / Text / Sound Effect 버튼)
   onEditMany: (ids: number[], patch: Partial<Content>) => void; //고른 여러 상자의 서식을 한 번에 바꾸기
   onEdit: (id: number, patch: Partial<Content>) => void; //번역문·폰트·크기 직접 고치기 → 그림·내보내기에 반영
-  onRemove?: (id: number) => void; //상자 지우기 (오탐)
-  onRestore?: (id: number) => void; //원상복구: 그 자리를 원문으로 되돌리고 상자를 뺀다
-  onAdvancedErase?: (ids: number[]) => void; //고급 지우기: 고른 상자를 FLUX.3 Klein 으로 다시 지운다 (느리지만 그림 위 글자를 더 깨끗이)
+  onRemove?: (id: number) => void; //Delete: 상자를 빼고 그 자리를 원본 그림으로 되돌린다 (예전의 Reset 과 합침)
+  onAdvancedErase?: (ids: number[]) => void; //Erase 버튼(예전 Advanced erase): 고른 상자를 더 좋은 모델로 다시 지운다 (느리지만 그림 위 글자를 더 깨끗이)
+  eraseWith?: "lama" | "flux"; //Erase 가 쓰는 모델
+  onEraseWith?: (m: "lama" | "flux") => void; //버튼 옆 톱니바퀴에서 모델을 고름
+  onRender?: (ids: number[]) => void; //Render 버튼: 고른 글자를 다시 그린다 (Font = 설정의 폰트로, Codex = 효과음을 Codex 가 그림)
+  renderWith?: "font" | "codex";
+  onRenderWith?: (m: "font" | "codex") => void;
+  renderCodex?: CodexSet; onRenderCodex?: (patch: Partial<CodexSet>) => void; //Render 를 Codex 로 할 때의 그림 모델 · Quality (맡는 모델·생각 수준은 설정 창)
   onWarp?: (ids: number[], letter?: number) => void; //뒤틀기·기울기 창 (효과음만). letter: By letter 로 고른 글자 자리
   onEditChar?: (id: number, index: number, patch: Partial<CharStyle>) => void; //글자 하나의 서식 (By letter)
   current?: Map<number, { font?: string; size?: number; edge?: number; cx: number; cy: number; w: number; h: number; v?: boolean; box?: number[] }>; //지금 그려진 폰트·크기·테두리 두께·자리·세로쓰기 (Font·Size px·두께 칸, Direction 버튼)
   onCollapse?: () => void; //패널 접기 (VS Code 사이드바처럼)
+  onChat?: () => void; //제목 줄의 CHAT 탭 (chat.tsx 로 바꾼다)
 }) {
   const [openGroup, setOpenGroup] = useState(true);
   //Font 칸: 상자에 정한 폰트, 없으면 지금 그려진 폰트 (11-28). 목록의 Page font 를 고르면 설정의 폰트로 돌아간다
@@ -85,11 +141,13 @@ export const Text = memo(function Text({
       {/* 제목 · 한 번에 고르기 · 여러 개 바꾸기는 목록을 스크롤해도 위에 붙어 있다 */}
       <div className="sticky top-0 z-10 bg-background">
       <div className="flex h-9 items-center border-b pr-2 text-[11px] font-semibold tracking-wide text-muted-foreground">
-        <button onClick={() => setOpenGroup(!openGroup)} className="flex h-full flex-1 items-center gap-2 px-3 hover:bg-muted">
+        <button onClick={() => setOpenGroup(!openGroup)} className={`flex h-full items-center gap-2 px-3 hover:bg-muted ${onChat ? "border-b-2 border-primary text-foreground" : "flex-1"}`}>
           <span className="text-[9px]">{openGroup ? "▼" : "▶"}</span>
           <span>TEXT</span>
           <span className="rounded-full bg-muted px-2 py-0.5 text-[10px]">{contents.length}</span>
         </button>
+        {onChat && <button type="button" data-chat-tab className="h-full px-3 hover:bg-muted" onClick={onChat}>CHAT</button>}
+        {onChat && <span className="flex-1" />}
         {onCollapse && (
           <button className="rounded px-1 text-[10px] hover:bg-muted" onClick={onCollapse} title="Collapse">▶</button>
         )}
@@ -126,11 +184,14 @@ export const Text = memo(function Text({
           <div className="mt-2 flex items-end gap-2">
             <label className="w-20">
               <p className="text-[10px] font-medium text-muted-foreground">Size px</p>
-              <input type="number" min={4} max={999} placeholder="auto" value={shownSize(first)} onChange={(e) => onEditMany(selected, { size: e.target.value ? Math.max(4, Number(e.target.value)) : undefined })} className="h-8 w-full rounded-lg border bg-background px-2 text-sm outline-none focus:border-primary" />
+              <NumInput min={4} max={999} placeholder="auto" value={shownSize(first)} onValue={(v) => onEditMany(selected, { size: v })} className="h-8 w-full rounded-lg border bg-background px-2 text-sm outline-none focus:border-primary" />
             </label>
           </div>
           {onAdvancedErase && (
-            <button type="button" data-advanced-erase className="mt-2 h-8 rounded-lg border bg-background px-2 text-xs hover:bg-muted" onClick={() => onAdvancedErase(selected)} title="Erase every selected text again with FLUX.3 Klein (slow, cleaner over artwork)">Advanced erase</button>
+            <GearButton kind="erase" className="mt-2" onRun={() => onAdvancedErase(selected)} value={eraseWith ?? "flux"} onPick={onEraseWith} />
+          )}
+          {onRender && (
+            <GearButton kind="render" className="ml-2 mt-2" onRun={() => onRender(selected)} value={renderWith ?? "font"} onPick={onRenderWith} codex={renderCodex} onCodex={onRenderCodex} />
           )}
           {onWarp && contents.some((c) => c.sfx && selected.includes(c.id)) && (
             <button type="button" data-warp className="ml-2 mt-2 h-8 rounded-lg border bg-background px-2 text-xs hover:bg-muted" onClick={() => onWarp(selected)} title="Warp and skew every selected sound effect (Photoshop Warp Text)">Warp</button>
@@ -158,7 +219,7 @@ export const Text = memo(function Text({
                   picked ? "border-primary bg-accent/60" : "border-border bg-background hover:bg-muted"
                 }`}
               >
-                <p className="text-sm leading-snug">{c.translated ?? c.word}</p>
+                {(c.translated ?? c.word)?.trim() ? <p className="text-sm leading-snug">{c.translated ?? c.word}</p> : <p data-box-id className="text-sm leading-snug text-muted-foreground">#{c.id}</p>}   {/* 글이 없는 상자(그렸고 아직 안 읽음)는 상자 번호 (12-02) */}
                 {open && (
                   <div className="mt-2 border-t pt-2">
                     <p className="text-[10px] font-medium text-muted-foreground">Source</p>
@@ -223,13 +284,12 @@ export const Text = memo(function Text({
                               <FontPicker inline sample={fontSample} fonts={[PAGE_FONT, ...fonts]} value={ov?.font ? fonts.find((f) => f.family === ov.font) ?? { family: ov.font } : shownFont(c)} onChange={(f) => edit({ font: f === PAGE_FONT ? undefined : f.family })} />
                             </div>
                           </div>
-                          <div className="mt-2 flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+                          <div className="mt-2 flex flex-wrap items-center gap-2" onClick={(e) => e.stopPropagation()}>
                             <label className="w-20">
                               <p className="text-[10px] font-medium text-muted-foreground">Size px</p>
-                              <input
-                                type="number" min={4} max={999} placeholder="auto" value={li != null ? (typeof whole === "number" ? Math.round(whole * (ov?.scale ?? 1)) : "") : whole}
-                                onChange={(e) => {
-                                  const v = e.target.value ? Math.max(4, Number(e.target.value)) : undefined;
+                              <NumInput
+                                min={4} max={999} placeholder="auto" value={li != null ? (typeof whole === "number" ? Math.round(whole * (ov?.scale ?? 1)) : "") : whole}
+                                onValue={(v) => {
                                   if (li != null && onEditChar) onEditChar(c.id, li, { scale: v && typeof whole === "number" && whole > 0 ? v / whole : undefined });   // 글자 하나: 나머지 글자 대비 배율로 저장
                                   else onEdit(c.id, { size: v });
                                 }}
@@ -237,20 +297,20 @@ export const Text = memo(function Text({
                               />
                             </label>
                       {(c.move || c.box) && (
-                        <button type="button" className="mt-4 h-8 rounded-lg border px-2 text-xs hover:bg-muted" onClick={() => onEdit(c.id, { move: undefined, box: undefined, rotate_set: undefined })} title="Put the text back where it was drawn (undo moving and resizing its box)">Unmove</button>
+                        <button type="button" className="mt-4 h-8 rounded-lg border px-2 text-xs hover:bg-muted" onClick={() => onEdit(c.id, unmoved(c))} title="Put the text back where it was drawn (undo moving and resizing its box)">Unmove</button>
                       )}
                       {onWarp && c.sfx && (
                         <button type="button" data-warp className="mt-4 h-8 rounded-lg border px-2 text-xs hover:bg-muted" onClick={() => onWarp([c.id], li ?? undefined)} title="Warp and skew this sound effect (Photoshop Warp Text)">Warp</button>
                       )}
                       <button type="button" data-dir className="mt-4 h-8 rounded-lg border px-2 text-xs hover:bg-muted" onClick={() => flip(c)} title="Switch this text between horizontal and vertical (box width and height swap, size kept)">Direction</button>
                       {onAdvancedErase && (
-                        <button type="button" data-advanced-erase className="mt-4 h-8 rounded-lg border px-2 text-xs hover:bg-muted" onClick={() => onAdvancedErase([c.id])} title="Erase this text again with FLUX.3 Klein (slow, cleaner over artwork)">Advanced erase</button>
+                        <GearButton kind="erase" className="mt-4" onRun={() => onAdvancedErase([c.id])} value={eraseWith ?? "flux"} onPick={onEraseWith} />
                       )}
-                      {onRestore && (
-                        <button type="button" className="mt-4 h-8 rounded-lg border px-2 text-xs hover:bg-muted" onClick={() => onRestore(c.id)} title="Put the original text back here">Reset</button>
+                      {onRender && (
+                        <GearButton kind="render" className="mt-4" onRun={() => onRender([c.id])} value={renderWith ?? "font"} onPick={onRenderWith} codex={renderCodex} onCodex={onRenderCodex} />
                       )}
                       {onRemove && (
-                        <button type="button" className="mt-4 h-8 rounded-lg border px-2 text-xs text-destructive hover:bg-muted" onClick={() => onRemove(c.id)} title="Remove this box">Delete</button>
+                        <button type="button" className="mt-4 h-8 rounded-lg border px-2 text-xs text-destructive hover:bg-muted" onClick={() => onRemove(c.id)} title="Remove this box and put the original picture back">Delete</button>
                       )}
                     </div>
                         </>

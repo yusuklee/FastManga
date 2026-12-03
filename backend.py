@@ -1,10 +1,12 @@
-from fastapi import FastAPI, UploadFile, Form, Response, Header, HTTPException
+from fastapi import FastAPI, UploadFile, Form, Response, Header, HTTPException, Request
+from fastapi.responses import StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
-import io, os, json
+import io, os, json, asyncio
+from concurrent.futures import ThreadPoolExecutor
 from Process import setup
-from Process.translate import req_and_fill_res, local_prepare, local_status
+from Process.translate import req_and_fill_res, local_prepare, local_status, claude_cli_status, codex_cli_status
 from fonts.fonts import list_fonts, font_sets, FONTS_DIR
 from google.genai import errors as genai_errors
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -96,10 +98,10 @@ def translate(body: dict, api_key: str | None = Header(default=None, alias="X-Ap
             c = getattr(e, "code", None)
             raise HTTPException(c if 400 <= (c or 0) <600 else 502, str(e))
 
-    elif body.get("provider") == "claude":
+    elif body.get("provider") in ("claude", "claude_cli", "codex"):   #claude = API 키, claude_cli·codex = 구독 (이 컴퓨터의 Claude Code·Codex)
         try:
             return req_and_fill_res(body["lines"], body.get("source", None), body.get("target", "English"),
-                                    body.get("model"), api_key=api_key, provider="claude", effort=body.get("effort", "medium"))
+                                    body.get("model"), api_key=api_key, provider=body["provider"], effort=body.get("effort", "medium"))
         except Exception as e:
             c = getattr(e, "code", None)
             raise HTTPException(c if 400 <= (c or 0) < 600 else 502, str(e))
@@ -125,6 +127,45 @@ def translate(body: dict, api_key: str | None = Header(default=None, alias="X-Ap
             raise HTTPException(c if 400 <= (c or 0) < 600 else 502, str(e))
 
 
+#Claude 구독: 이 컴퓨터에 Claude Code 가 깔려 있고 로그인돼 있는지 (설정 창이 보여 준다)
+@app.get("/claude_cli/status")
+def claude_cli_status_route():
+    return claude_cli_status()
+
+
+#Codex: 깔려 있는지·로그인돼 있는지와 이 계정으로 쓸 수 있는 모델 목록
+@app.get("/codex_cli/status")
+def codex_cli_status_route():
+    return codex_cli_status()
+
+
+#채팅 (Process/agents_chat.py, 12-01): 화면의 CHAT 칸 → Claude Code. 답은 한 줄에 JSON 하나씩 흘려보낸다
+@app.post("/chat")
+def chat_route(body: dict, request: Request):
+    from Process import agents_chat
+    return StreamingResponse(agents_chat.run(body, f"http://127.0.0.1:{request.scope['server'][1]}"), media_type="application/x-ndjson", headers={"Cache-Control": "no-cache"})
+
+
+@app.post("/chat/stop")
+def chat_stop(body: dict):
+    from Process import agents_chat
+    agents_chat.stop(str(body.get("id")))
+    return {"ok": True}
+
+
+#Claude Code 가 띄운 도구 프로그램(Process/agents_mcp.py)이 부른다: 도구 목록, 도구 하나 돌리기
+@app.post("/chat/tools")
+def chat_tools():
+    from Process import agents_chat
+    return agents_chat.TOOLS
+
+
+@app.post("/chat/tool")
+def chat_tool(body: dict):
+    from Process import agents_chat
+    return agents_chat.call(body["project"], body["tool"], body.get("args"))
+
+
 @app.post("/local_llm/prepare")
 def local_llm_prepare(body: dict):
     try:
@@ -139,9 +180,47 @@ def local_llm_status():
     return local_status
 
 
+#검열 붓으로 가린 자리 (12-03): 화면이 보낸 PNG(검은 칸 = 가림) → 쪽 크기 bool. 없으면 None
+async def censor_mask(censor):
+    if censor is None:
+        return None
+    import numpy as np
+    a = np.array(Image.open(io.BytesIO(await censor.read())).convert("RGBA"))[:, :, 3] > 0
+    return a if a.any() else None
+
+
 @app.post("/inpaint_lama")
 async def inpaint_lama_route(file: UploadFile, contents: str = Form(...), model: str = Form("lama"), tile: int = Form(0)):   # model: lama 또는 flux (설정의 Inpainting model). tile: 조각의 최대 한 변 (0 = 모델 기본값. 고급 지우기는 상자를 안 쪼개려고 크게 준다)
-    return png_response(models()[1].inpaint_lama(Image.open(io.BytesIO(await file.read())), json.loads(contents), tile=tile or None, model=model))
+    image, boxes = Image.open(io.BytesIO(await file.read())), json.loads(contents)
+    return png_response(models()[1].inpaint_lama(image, boxes, tile=tile or None, model=model))
+
+
+#Codex 로 효과음 바꾸기 (Process/codex_image.py replace_box, 12-02 사용자가 정한 합치는 방식): 원본 쪽 + 상자들 → 상자마다 탐지 상자(pos)만 잘라
+#글자 마스크 칠한 그림·번역문과 함께 보내 "원문을 지우고 번역문을 원문 스타일로 써라" 한 번에. 받은 그림을 상자 크기로 맞춘다
+#돌려주는 것: 상자 id 마다 {png: 상자 그림 base64, text: 쓴 번역문, box: 놓을 자리} 또는 {error}. 화면이 이 그림을 그 자리에 얹는다 (sfx.ts)
+#(나눠서 그리던 letter_box 는 혹시 몰라 codex_image.py 에 남겨 뒀다)
+#상자들은 동시에 보낸다 (12-02): 앱 전체에서 한 번에 최대 32개 (CODEX_POOL). 여러 쪽의 요청이 함께 와도 32개를 넘지 않는다
+CODEX_POOL = ThreadPoolExecutor(32)
+
+
+@app.post("/codex_letter")
+async def codex_letter_route(file: UploadFile, contents: str = Form(...), censor: UploadFile | None = None, codex: str = Form("{}")):   # codex = {host, effort, image} (12-03, codex_image.py opts)
+    from Process import codex_image, inpaint
+    page = Image.open(io.BytesIO(await file.read())).convert("RGB")
+    hide = await censor_mask(censor)
+    opts = json.loads(codex)
+
+    def one(c):
+        (x1, y1, x2, y2), m = inpaint.box_crop(page, c)   # 탐지 상자 그대로만 보낸다
+        im = codex_image.replace_box(page.crop((x1, y1, x2, y2)), c["translated"], m, c.get("word") or "", None if hide is None else hide[y1:y2, x1:x2], opts)
+        return {"png": codex_image.png_b64(im), "text": c["translated"], "box": [x1, y1, x2, y2]}
+    cs = json.loads(contents)
+    loop = asyncio.get_running_loop()
+    got = await asyncio.gather(*[loop.run_in_executor(CODEX_POOL, one, c) for c in cs], return_exceptions=True)
+    for c, g in zip(cs, got):
+        if isinstance(g, BaseException):
+            print(f"[codex_letter] 상자 {c['id']} 실패: {str(g)[:300]}", flush=True)
+    return {c["id"]: ({"error": codex_image.why(g)} if isinstance(g, BaseException) else g) for c, g in zip(cs, got)}
 
 
 #FLUX.3 Klein (Process/flux.py): 처음 고를 때 실행 프로그램과 모델을 받는다

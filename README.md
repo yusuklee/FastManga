@@ -10,7 +10,9 @@ English | <a href="docs/README_ko.md">한국어</a> | <a href="docs/README_zh-CN
 
 ---
 
- Detection, OCR and inpainting run locally on your GPU. Translation uses Gemini, Claude, ChatGPT or a local model with your own API key.
+ Detection, OCR and inpainting run locally on your GPU. Translation uses Gemini, Claude, ChatGPT or a local model with your own API key, or your Claude Code / Codex subscription.
+
+ New in 0.2.8: CHAT (Claude Code · Codex), Agent detect, Codex sound effects, censor brush, tool bar, zoom, dark mode. See the [Manual](MANUAL.md).
 
 ## Install
 
@@ -44,9 +46,9 @@ Japanese → Korean, translated with FastManga.
 |---|---|---|
 | Detect | Finds text, speech bubbles and onomatopoeia | RF-DETR |
 | OCR | Reads the text in every box | HAYAI OCR (PaddleOCR-VL optional) |
-| Translate | Sends the page text to the LLM you pick (Japanese → Korean by default, 38 languages available) | Gemini / Claude / ChatGPT / local |
-| Erase | Removes the original text | LaMa |
-| Render | Typesets the translation into the bubbles with the font you pick; sound effects are redrawn in a matching style | – (own model for sound effects) |
+| Translate | Sends the page text to the LLM you pick (Japanese → Korean by default, 38 languages available) | Gemini / Claude / ChatGPT / local / Claude Code / Codex |
+| Erase | Removes the original text | LaMa / FLUX.3 Klein |
+| Render | Typesets the translation into the bubbles with the font you pick; sound effects are redrawn in a matching style | Font, or Codex for sound effects |
 | Export | Writes the finished pages to a folder | – |
 
 
@@ -56,7 +58,8 @@ Japanese → Korean, translated with FastManga.
 - Detection: [Koharu Layout RF-DETR Seg 2XL](https://huggingface.co/mayocream/koharu-layout-rfdetr-seg-2xl-1152)
 - OCR: [HAYAI OCR v2.5](https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2.5-nova), optional [PaddleOCR-VL](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.6-GGUF)
 - Text mask: [comic-text-detector](https://github.com/dmMaze/comic-text-detector)
-- Inpainting: [LaMa (anime-manga-big-lama)](https://github.com/advimman/lama)
+- Sound effect mask: [SAM 2.1](https://huggingface.co/facebook/sam2.1-hiera-large)
+- Inpainting: [LaMa (anime-manga-big-lama)](https://github.com/advimman/lama), [FLUX.3 Klein (GGUF)](https://huggingface.co/unsloth/flux-3-image-klein-GGUF)
 - Translation: Gemini flash models, Claude (Sonnet / Haiku / Opus), ChatGPT, or a local GGUF model via llama.cpp
 
 

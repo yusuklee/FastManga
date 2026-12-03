@@ -11,6 +11,7 @@ export type ProjectDetail = {
   pages: { file: string; name: string; url: string }[];
   contents: Record<string, Content[]>;
   erased: Record<string, string>;
+  censor?: Record<string, string>; //검열 붓으로 가린 자리 PNG (12-03)
 };
 
 //데스크톱 앱(pywebview)이면 window.pywebview.api 가 있다. 폴더 선택창을 앱이 직접 띄운다
@@ -51,6 +52,12 @@ function App() {
     check();
     return () => window.clearTimeout(timer);
   }, []);
+
+  //화면 모드(화이트·블랙, 12-02): 저장된 설정을 읽어 프로젝트 목록 화면부터 적용한다. 프로젝트 안에서는 Project.tsx 가 설정이 바뀔 때마다 맞춘다
+  useEffect(() => {
+    if (!backendUp) return;
+    fetch(`${API}/settings`).then(okJson).then((s: { theme?: string }) => document.documentElement.classList.toggle("dark", s.theme === "dark")).catch(() => {});
+  }, [backendUp]);
 
   //자동 업데이트: 백엔드가 GitHub 최신 릴리스를 확인해 새 버전이면 띠를 띄운다. Update 를 누르면 받아서 설치하고 앱을 다시 켠다
   type UpdateInfo = { available?: boolean; current: string; latest: string | null; page: string; installed: boolean; state: string; text: string; pct: number | null };

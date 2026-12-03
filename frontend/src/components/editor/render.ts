@@ -140,8 +140,15 @@ function layout(ctx: CanvasRenderingContext2D, text: string, family: string, sta
 //RF 말풍선 모양(bubble_mask)을 줄마다 안쪽 구간 [시작, 끝, 시작, 끝, ...] 으로 줄여 둔다 (마스크 픽셀을 다 들고 있지 않게)
 //뒤 그림이 비치는 말풍선도 그림 선과 상관없이 모양대로 잴 수 있다. renderPage 전에 loadMasks 로 채운다
 const maskRows = new Map<string, number[][]>();
+//Codex 가 그린 효과음 그림 (c.art.png, 12-02). 캔버스는 바로 그려야 해서 미리 풀어 둔다
+const arts = new Map<string, ImageBitmap>();
+export const artOf = (c: Content) => (c.art && c.art.text === c.translated ? arts.get(c.art.png) : undefined);   //번역문을 고치면 안 쓴다 (폰트로 그림)
 export async function loadMasks(contents: Content[]) {
   if (maskRows.size > 3000) maskRows.clear();
+  if (arts.size > 500) arts.clear();
+  await Promise.all(contents.filter((c) => c.art && !arts.has(c.art.png)).map(async (c) => {
+    arts.set(c.art!.png, await createImageBitmap(await (await fetch(`data:image/png;base64,${c.art!.png}`)).blob()));
+  }));
   await Promise.all(contents.filter((c) => c.bubble_mask && !maskRows.has(c.bubble_mask)).map(async (c) => {
     const bmp = await createImageBitmap(await (await fetch(`data:image/png;base64,${c.bubble_mask}`)).blob());
     const g = new OffscreenCanvas(bmp.width, bmp.height).getContext("2d")!;
@@ -284,7 +291,7 @@ export function renderPage(
   //(사용자가 그린 상자는 탐지 중복이 아니니 다른 상자를 가리지 않는다. 큰 효과음 상자 안의 대사 등)
   const area = (b: number[]) => Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]);
   const inter = (a: number[], b: number[]) => Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])) * Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
-  const shown = contents.filter((c) => c.translated);
+  const shown = contents.filter((c) => c.translated && !c.hold);   //hold = Agent detect 로 채우고 아직 안 그린 상자
   const drawn = shown.filter((c) => !shown.some((o) => o !== c && !o.user && area(o.pos) > area(c.pos) && inter(o.pos, c.pos) > 0.6 * area(c.pos)));
   for (const c of drawn) {
     //c.box: 사용자가 손잡이로 정한 글자 자리 (11-28). 있으면 말풍선 모양 대신 그 자리에 맞춰 줄을 나눈다 (자리를 넓히면 한 줄에 더 들어가고 말풍선 밖으로 나간다)

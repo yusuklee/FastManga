@@ -14,6 +14,7 @@
 ## 2. API 密钥
 - 第一次翻译时需要 API 密钥，推荐使用 Gemini。
 - 打开窗口中提示的网址，申请密钥后粘贴进去。
+- 如果订阅了 Claude Code 或 Codex，可在 设置 → 翻译模型 → 方式 中选择，无需密钥。
 
 ![API 密钥](../manual/설명3.png)
 - flash 的翻译质量更好，但速度较慢，有时会失败。看重质量就选 flash，否则推荐 flash lite。
@@ -26,26 +27,78 @@
 - Original = 原图，Erased = 去字后的图，Translated = 翻译完成的图。
 ![结果](../manual/image-7.png)
 
-## 4. 拟声词
-- 应用可能漏掉一些拟声词或对白。这时可以自己框选区域交给应用处理。
-- 点击 **+** 按钮，可以添加区域、删除区域或删除全部区域。
-- 第 5 个工具（链接）用于连接两个文本框：两个字分开，但需要连在一起读的时候使用。
-- 例：“轰”（中间隔着角色）“隆”。如果不连接，每个字会被单独翻译，读起来很别扭。
-- 第 6 个工具（画笔）是手动去字。
+## 4. 工具栏
+- 图片左上方：选择 · 抓手 · 添加区域 · 垃圾桶 · 连接 · 擦除画笔 · 遮挡画笔 · 重置本页 · 隐藏
 
-![工具](../manual/설명4.png)
+![工具](../manual/tools.webp)
+
+- 添加区域：框出应用漏掉的文字，再点 PROCESS → 只翻译新文本框
+![添加区域](../manual/add_area.webp)
+
+- 移动文本框：在 Original 或 Erased 视图中点击文本框拖动，控制点调整大小
+![移动文本框](../manual/move_box.webp)
+
+- 连接：把分开的两个文本框当作一个词来读
+- 例：“轰”（中间隔着角色）“隆”。如果不连接，每个字会被单独翻译，读起来很别扭。
 ![连接的文本框](<../manual/스크린샷 2026-11-23 205408.png>)
 
-## 5. 设置
-- 点击右下角的 **SETTINGS**，可以更改语言和模型。
-- 拟声词的 **Auto** 会根据文字大小自动选择合适的字体，可以更改。
+- 擦除画笔：擦掉涂抹的地方（LaMa / FLUX）
+![擦除画笔](../manual/brush.webp)
 
-![设置：语言](../manual/image-8.png)
+## 5. 画面
+- 右下角的 % 按钮 → − / +
+- Ctrl + 滚轮 = 缩放，Ctrl + 0 = 适应屏幕，抓手 = 拖动移动
+
+![缩放](../manual/zoom.webp)
+
+## 6. TEXT 面板
+- Unmove · Direction（横排 / 竖排）· Erase（重新去字）· Render（重新绘制）· Delete（恢复原图）
+![按钮](../manual/text_buttons.webp)
+
+- 齿轮：Erase = LaMa / FLUX，Render = 字体 / Codex
+![齿轮](../manual/gears.webp)
+
+## 7. CHAT（Claude Code · Codex）
+- 在 TEXT 旁的 CHAT 标签里用文字下指令：检查翻译 · 找漏掉的文字 · 重新擦除没擦干净的地方
+- 使用本机已登录的 Claude Code · Codex（订阅，无需 API 密钥）
+
+![CHAT](../manual/chat.webp)
+
+- 齿轮：由谁（Claude Code / Codex）· 模型 · 思考强度
+![CHAT 齿轮](../manual/chat_gear.webp)
+
+## 8. Agent detect
+- 选中没有译文的文本框（例如新画的）→ Agent detect 填写原文和译文
+- 然后用 PROCESS 或 Render 绘制
+
+![Agent detect](../manual/agent_detect.webp)
+
+## 9. 遮挡画笔
+- 涂抹的地方在发送给 Claude Code · Codex 时会被涂成灰色（导出的图片中没有）
+- Hide / Unhide / Clear
+
+![遮挡画笔](../manual/censor.webp)
+
+## 10. Codex 绘制拟声词
+- 设置 → 模型 → 拟声词绘制 → Codex：按原文风格绘制拟声词
+- 图像模型 Flare（快）/ Sunburst（最好），Quality
+
+![Codex 设置](../manual/codex_settings.webp)
+
+- TEXT 面板 Render 齿轮 → Codex：一次重新绘制选中的拟声词
+![Codex Render](../manual/codex_render.webp)
+
+## 11. 设置
+- 点击右下角的 **SETTINGS**，可以更改语言和模型。
+- 拟声词字体在 模型 → 拟声词绘制 中，按大字和小字分别选择。
+
+![设置：语言](../manual/settings_language.webp)
 
 - OCR 是识别文字的模型，默认为 HAYAI。文字较长时，建议改用 PaddleOCR。
-![设置：模型](../manual/image-9.png)
+![设置：模型](../manual/settings_models.webp)
 
-## 6. 其他
+## 12. 其他
 - 方向键可以翻页，按 **F** 可以全屏查看。
 - **REPEAT** 会自动翻页。间隔可以自己调整，到最后一页后会回到第一页。
+- 右上角的 **?** = 各功能说明 · 快捷键
 ![REPEAT](../manual/image-10.png)

@@ -190,8 +190,9 @@ def ocr_boxes(image, boxes, ocr="hayai"):
         if b.get("group") is not None:
             groups.setdefault(b["group"], []).append(i)
     grouped = {i for idx in groups.values() for i in idx}
-    solo = [i for i in range(len(crops)) if i not in grouped]
-    words = [""] * len(crops)
+    given = {i for i, b in enumerate(boxes) if b.get("agent") and (b.get("word") or "").strip()}   # Agent detect 상자 (12-03): 에이전트가 읽은 원문을 쓰고 OCR 은 안 한다. 마스크·색·크기는 다른 상자처럼 잰다
+    solo = [i for i in range(len(crops)) if i not in grouped and i not in given]
+    words = [boxes[i]["word"] if i in given else "" for i in range(len(crops))]
     for i, w in zip(solo, ocr_texts([crops[i] for i in solo], ocr)):
         words[i] = w
     for idx in groups.values():   # 묶음은 따로 읽는다 (다른 조각과 한 번에 읽으면 결과가 흔들림)

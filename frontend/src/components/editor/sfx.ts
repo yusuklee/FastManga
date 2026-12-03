@@ -2,7 +2,7 @@
 //예전 백엔드 Process/sfx_style.py 의 그리기를 그대로 옮겼다: 글자를 EM 크기로 하나씩 그려 쌓고(text_block) → 늘이기·기울이기·회전 → 상자에 맞춰 줄이고 테두리·글자색을 칠한다
 import type { CharStyle, Content } from "../../Project";
 import type { Warp } from "./warpdialog";
-import { contrast, type Frame } from "./render";
+import { artOf, contrast, type Frame } from "./render";
 
 //백엔드 /sfx_measure 가 잰 값. keep = 그릴 상자 (중복 상자·글자를 못 잰 상자는 false), color = 글자색, tilt = 회전(도, 반시계 +), stretch = 늘이기(세로/가로),
 //cap = 원본 글자 크기(px), rect = 글자 마스크를 감싸는 직사각형 [가운데 x, 가운데 y, 가로, 세로] (사람이 그린 상자만), area = 글자 넓이 (이은 상자의 폰트), k = 잴 때의 상자 (바뀌면 다시 잰다)
@@ -244,14 +244,17 @@ function shearRotate(b: Block, skew: number, rot: number, stretch: number): Bloc
 }
 
 //알파벳·키릴 문자의 효과음: 단어를 한 줄로 그린 덩어리 (실제 번역판은 단어를 가로 한 줄로 쓴다)
+//text 에 \n 이 있으면 (12-03, 손잡이로 자리를 정한 상자의 줄바꿈) 줄마다 가운데 맞춰 위아래로 쌓는다
 function wordBlock(family: string, text: string, skew: number, rot: number, stretch: number, warp: W7 | null): Block {
   const spec = `${EM}px "${family}", sans-serif`, m = g2(canvas(1, 1));
   m.font = spec;
-  const c = canvas(m.measureText(text).width + EM * 2, EM * 2), x = g2(c);
+  const rows = text.split("\n"), step = EM * 1.05, wmax = Math.max(...rows.map((r) => m.measureText(r).width));
+  const c = canvas(wmax + EM * 2, EM * 2 + step * (rows.length - 1)), x = g2(c);
   x.font = spec;
   x.fillStyle = "#fff";
   x.textBaseline = "middle";
-  x.fillText(text, EM, EM);
+  x.textAlign = "center";
+  rows.forEach((r, i) => x.fillText(r, c.width / 2, EM + i * step));
   return shearRotate(warpBlock(crop({ w: c.width, h: c.height, layers: [c] }), warp), skew, rot, stretch);
 }
 
@@ -341,6 +344,35 @@ function splitLines(text: string, region: number[], W: number, H: number): strin
   return out;
 }
 
+//알파벳 효과음 줄바꿈 (12-03): size px 로 잰 폭이 width 를 넘으면 다음 줄. 한 단어가 width 보다 길면 글자 단위로 끊는다
+function wrapWords(words: string[], width: number, size: number, family: string): string[] {
+  const m = g2(canvas(1, 1));
+  m.font = `${size}px "${family}", sans-serif`;
+  const fits = (s: string) => m.measureText(s).width <= width;
+  const out: string[] = [];
+  let line = "";
+  for (const w of words) {
+    const cand = line ? `${line} ${w}` : w;
+    if (fits(cand)) { line = cand; continue; }
+    if (line) out.push(line);
+    line = "";
+    for (const ch of w) {
+      if (!line || fits(line + ch)) line += ch;
+      else { out.push(line); line = ch; }
+    }
+  }
+  if (line) out.push(line);
+  return out.length ? out : [words.join(" ")];
+}
+
+//글자 크기를 정한 자리 (12-03): 줄 길이(along, px) 에 그 크기(size, px)의 글자가 몇 개 들어가는지만 보고 채운 뒤 다음 줄로
+function fillLines(chars: string[], along: number, size: number): string[][] {
+  const per = Math.max(1, Math.floor(along / Math.max(1, size)));
+  const out: string[][] = [];
+  for (let i = 0; i < chars.length; i += per) out.push(chars.slice(i, i + per));
+  return out;
+}
+
 //글자별 서식 (By letter) → per 와 색 묶음. 그릴 줄의 글자를 번역문의 글자 자리에 차례로 맞춘다 (줄 나누기가 빼는 띄어쓰기·기호는 건너뛴다). ch 가 그 자리 글자와 다르면 안 쓴다
 function charPlan(c: Content, lines: string[][], color: string, outline: string | null): [Per | null, Grp[] | null] {
   const chars: Record<string, CharStyle> = c.chars ?? {};
@@ -376,7 +408,20 @@ export function drawSfx(ctx: CanvasRenderingContext2D, contents: Content[], W: n
   type It = { c: Content; L: Look; box: number[]; region: number[]; lines: string[][]; font: string };
   const items: It[] = [];
   for (const c of contents) {
+    if (c.hold) continue;   //Agent detect 로 채우고 아직 안 그린 상자 (PROCESS · Render 를 누르면 뗀다)
     const L = c.look;
+    const art = c.sfx ? artOf(c) : undefined;
+    if (art) {   //Codex 가 그린 그림 (12-02): 놓을 자리(손잡이로 바꿨으면 그 자리)에 늘려 그리고, 사용자가 돌렸으면 돌린다 (당근처럼)
+      const [x1, y1, x2, y2] = c.box ?? c.art!.box, [dx, dy] = c.move ?? [0, 0];
+      const w = x2 - x1, h = y2 - y1, cx = (x1 + x2) / 2 + dx, cy = (y1 + y2) / 2 + dy, ang = c.rotate_set ?? 0;
+      ctx.save();
+      ctx.translate(cx, cy);
+      if (ang) ctx.rotate((ang * Math.PI) / 180);
+      ctx.drawImage(art, -w / 2, -h / 2, w, h);
+      ctx.restore();
+      frames.set(c.id, { cx, cy, x: -w / 2, y: -h / 2, w, h, angle: ang, box: [x1 + dx, y1 + dy, x2 + dx, y2 + dy] });
+      continue;
+    }
     if (!c.sfx || !(c.translated ?? "").trim() || !L?.keep) continue;
     const [px1, py1, px2, py2] = c.pos.map(Math.trunc);
     let [bx1, by1, bx2, by2] = (c.mask_area ?? c.pos).map(Math.trunc);
@@ -410,14 +455,25 @@ export function drawSfx(ctx: CanvasRenderingContext2D, contents: Content[], W: n
         const cx = ((region[0] + region[2]) / 2) * bw, cy = ((region[1] + region[3]) / 2) * bh;
         region = [(cx - rh / 2) / bw, (cy - rw / 2) / bh, (cx + rh / 2) / bw, (cy + rw / 2) / bh];
       }
-      if (c.dir !== "v") { Object.assign(st, { line: text, skew: o.skew?.[st.font] ?? 0 }); lines = [[...text]]; }
+      if (c.dir !== "v") {
+        //손잡이로 자리를 정해 크기가 고정된 상자 (12-03): 그 크기로 자리 폭에 안 들어가면 줄을 바꾼다 (단어 단위, 한 단어가 넘치면 그 단어도 끊는다)
+        const rows = c.box && st.size ? wrapWords(words, Math.max(8, c.box[2] - c.box[0]), st.size, st.font) : [text];
+        if (rows.length > 1) wide = false;
+        Object.assign(st, { line: rows.join("\n"), skew: o.skew?.[st.font] ?? 0 }); lines = [[...text]];
+      }
     }
     //자리를 돌린 각도 (도, 시계 방향 +, 11-29): 사용자가 돌렸으면 그 각도, 아니면 원본에서 잰 기울기 (tilt 는 반시계 +). 가로로 바꿔 쓰는 알파벳은 0
     const ang = c.rotate_set ?? (wide ? 0 : -(L.tilt ?? 0));
     let q: number[] | null = null, at: number[] | undefined, reg: number[] = [];   //reg = 글자를 맞춰 넣은 자리 (화면의 파란 테두리, 11-29)
     if (c.box) {   // 사용자가 손잡이로 정한 글자 자리: 그 자리 모양으로 줄을 다시 나누고 그 안에 맞춰 그린다 (자리 밖으로도 나갈 수 있다)
       const [x1, y1, x2, y2] = c.box;
-      if (!st.line && !o.alphabet) { const l = splitLines(c.translated!, [0, 0, 1, 1], Math.max(8, x2 - x1), Math.max(8, y2 - y1)); if (l.length) lines = l; }
+      if (!st.line && !o.alphabet) {
+        const bw = Math.max(8, x2 - x1), bh = Math.max(8, y2 - y1);
+        //크기를 정했으면 (12-03, 손잡이로 자리를 바꾸면 그때 크기로 고정된다): 그 크기로 한 줄에 들어가는 만큼 쓰고, 안 들어가면 바로 다음 줄
+        const fixed = st.size ? fillLines(splitLines(c.translated!, [0, 0, 1, 1], 1, 1).flat(), c.dir === "v" || (!c.dir && bh > bw * 1.1) ? bh : bw, st.size) : null;
+        const l = fixed ?? splitLines(c.translated!, [0, 0, 1, 1], bw, bh);
+        if (l.length) lines = l;
+      }
       q = [x1 + dx, y1 + dy, x2 + dx, y2 + dy];
     }
     if (!st.line) [st.per, st.groups] = charPlan(c, lines, color, outline);
