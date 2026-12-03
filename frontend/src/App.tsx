@@ -56,7 +56,7 @@ function App() {
   //화면 모드(화이트·블랙, 12-02): 저장된 설정을 읽어 프로젝트 목록 화면부터 적용한다. 프로젝트 안에서는 Project.tsx 가 설정이 바뀔 때마다 맞춘다
   useEffect(() => {
     if (!backendUp) return;
-    fetch(`${API}/settings`).then(okJson).then((s: { theme?: string }) => document.documentElement.classList.toggle("dark", s.theme === "dark")).catch(() => {});
+    fetch(`${API}/settings`).then(okJson).then((s: { theme?: string }) => document.documentElement.classList.toggle("dark", s.theme !== "light")).catch(() => {});
   }, [backendUp]);
 
   //자동 업데이트: 백엔드가 GitHub 최신 릴리스를 확인해 새 버전이면 띠를 띄운다. Update 를 누르면 받아서 설치하고 앱을 다시 켠다

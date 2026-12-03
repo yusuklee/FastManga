@@ -97,7 +97,7 @@ const normalizeSettings = (saved: Partial<AppSettings>): AppSettings => {
   const via = saved.via === "claudecode" || saved.via === "codex" ? saved.via : "api";
   const claudeCodeModel = CLAUDE_CODE_MODELS.includes(saved.claudeCodeModel ?? "") ? saved.claudeCodeModel! : DEFAULT_SETTINGS.claudeCodeModel;
   const chatModel = oneOf(saved.chatModel, CLAUDE_CODE_MODELS, "sonnet"), chatEffort = oneOf(saved.chatEffort, ["low", "medium", "high"] as const, "low");
-  const theme = oneOf(saved.theme, ["light", "dark"] as const, "light");
+  const theme = oneOf(saved.theme, ["light", "dark"] as const, "dark");
   const chatWith = oneOf(saved.chatWith, ["claudecode", "codex"] as const, "claudecode"), chatCodexModel = typeof saved.chatCodexModel === "string" ? saved.chatCodexModel : "";
   const { findWith: _w, findModel: _m, findEffort: _e, inpaintBy: _i, eraseCodex: _ec, agentMask: _am, ...rest } = saved as Partial<AppSettings> & { findWith?: unknown; findModel?: unknown; findEffort?: unknown; inpaintBy?: unknown; eraseCodex?: unknown; agentMask?: unknown };   //없앤 설정(Find missed · Auto detect · 크기별 지우기 모델 · Erase 의 Codex)은 저장 파일에서도 뺀다
   return { ...DEFAULT_SETTINGS, ...rest, theme, chatWith, chatCodexModel, via, provider, localModel, ocr, inpaintWith, brushWith, renderBy, renderFont, pagesPerCall, eraseWith, renderWith, renderCodex, codexHost, claudeModel, claudeCodeModel, chatModel, chatEffort };

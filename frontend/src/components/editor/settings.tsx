@@ -35,7 +35,7 @@ export type CodexSet = { image: (typeof IMAGE_MODELS)[number]["id"]; quality: (t
 export type CodexHost = { model: string; effort: (typeof RENDER_EFFORTS)[number] };   //Codex 그림 요청을 맡는 모델과 생각 수준 (설정 창, 기본 gpt-6.2-sol · high)
 export type AppSettings = {
   source: Lang; target: Lang; pagesPerCall: number; ocr: OcrModel; ui: UiLang;   //pagesPerCall: 번역 요청 한 번에 보내는 쪽 수   //ui: 설정 창의 화면 언어
-  theme: "light" | "dark";   //화면 모드 (12-02): light = 화이트 모드(기본), dark = 블랙 모드. html 에 dark 클래스를 붙여 index.css 의 색 묶음을 바꾼다
+  theme: "light" | "dark";   //화면 모드 (12-02): light = 화이트 모드, dark = 블랙 모드(12-03 부터 기본). html 에 dark 클래스를 붙여 index.css 의 색 묶음을 바꾼다
   //효과음 글자 크기(큰·작은)마다 고른다 (12-01). renderBy = 효과음을 그리는 방식, renderFont = 그 크기의 효과음 폰트 (비면 언어 기본값. 효과음 폰트가 Auto 일 때 쓴다)
   inpaintWith: InpaintModel; brushWith: InpaintModel;   //지우기 모델 하나 (12-03, 큰·작은 글씨로 나누던 것을 합침) · 지우기 붓의 모델 (붓 옆에서 고른다)
   renderBy: Record<SizeClass, RenderMethod>; renderFont: Record<SizeClass, string>;
@@ -95,7 +95,7 @@ export const LOCAL_MODELS: { id: string; name: string; size: string }[] = [
 
 export const PAGES_PER_CALL = 30;   //번역 요청 한 번에 보내는 쪽 수의 기본값
 export const DEFAULT_SETTINGS: AppSettings = {
-  source: "Japanese", target: "Korean", pagesPerCall: PAGES_PER_CALL, ocr: "hayai", ui: defaultUi(), theme: "light",
+  source: "Japanese", target: "Korean", pagesPerCall: PAGES_PER_CALL, ocr: "hayai", ui: defaultUi(), theme: "dark",
   inpaintWith: "lama", brushWith: "lama", renderBy: { large: "font", small: "font" }, renderFont: { large: "", small: "" }, eraseWith: "flux", renderWith: "font", renderCodex: { image: "gpt-image-2.6-flare", quality: "auto" }, codexHost: { model: "gpt-6.2-sol", effort: "high" },
   chatWith: "claudecode", chatModel: "sonnet", chatCodexModel: "", chatEffort: "low",
   via: "api", claudeCodeModel: "sonnet", codexModel: "", codexEffort: "medium",
