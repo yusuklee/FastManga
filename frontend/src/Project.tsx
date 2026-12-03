@@ -144,17 +144,31 @@ const post_inpaint = async (path: string, page: string, contents: Content[], src
   return URL.createObjectURL(await r.blob());
 };
 //Codex 로 효과음 그리기 (12-02, Process/codex_image.py): 상자마다 {png, text, box} 또는 {error}
+//한 요청에 여러 쪽 (12-03): jobs = [쪽 그림, 그 쪽 상자들, 검열 붓 자리] 들. 돌려주는 것: 쪽마다 {상자 id: Letter} (보낸 순서)
 type Letter = { png?: string; text?: string; box?: area; error?: string };
-const post_letter = async (page: string, contents: Content[], censor: string | undefined, codex: CodexSet, host: CodexHost) => {
+const post_letter = async (jobs: [string, Content[], string | undefined][], codex: CodexSet, host: CodexHost) => {
   const form = new FormData();
   form.append("codex", JSON.stringify({ host: host.model, effort: host.effort, image: codex.image, quality: codex.quality }));   //맡는 모델 · 생각 수준 · 그림 모델 (12-03, 설정의 효과음 그리기 Codex = Render 톱니바퀴)
-  form.append("file", await (await fetch(page)).blob(), "image.png");
-  if (censor) form.append("censor", await (await fetch(censor)).blob(), "censor.png");   //검열 붓 자리 (12-03)
-  form.append("contents", JSON.stringify(contents.map((c) => ({ id: c.id, pos: c.pos, mask_area: c.mask_area, mask: c.mask, word: c.word, translated: c.translated, group: c.group, dir: c.dir, rotate: c.rotate_set,
-    color: c.color_set || c.look?.color || c.color, stroke: typeof c.stroke_set === "string" ? c.stroke_set : c.stroke ?? undefined }))));
+  for (const [k, [page, contents, censor]] of jobs.entries()) {
+    form.append("file", await (await fetch(page)).blob(), "image.png");
+    if (censor) form.append("censor", await (await fetch(censor)).blob(), `${k}.png`);   //검열 붓 자리 (12-03). 파일 이름 = 쪽 순번
+    form.append("contents", JSON.stringify(contents.map((c) => ({ id: c.id, pos: c.pos, mask_area: c.mask_area, mask: c.mask, word: c.word, translated: c.translated, group: c.group, dir: c.dir, rotate: c.rotate_set,
+      color: c.color_set || c.look?.color || c.color, stroke: typeof c.stroke_set === "string" ? c.stroke_set : c.stroke ?? undefined }))));
+  }
   const r = await fetch(`${API}/codex_letter`, { method: "POST", body: form });
   if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 300)}`);
-  return (await r.json()) as Record<string, Letter>;
+  return (await r.json()) as Record<string, Letter>[];
+};
+//PROCESS 의 Codex 쪽들을 몇 묶음으로 보낼지: 화면(브라우저)은 같은 서버에 요청을 동시에 6개까지만 보낸다 (12-03). 묶음마다 상자 수가 고르게
+const CODEX_REQUESTS = 6;
+const splitJobs = <T,>(jobs: [string, T[]][]) => {
+  const per = Math.ceil(jobs.reduce((n, [, cs]) => n + cs.length, 0) / CODEX_REQUESTS);
+  const out: [string, T[]][][] = [];
+  for (const job of jobs) {
+    const last = out[out.length - 1];
+    if (last && last.reduce((n, [, cs]) => n + cs.length, 0) < per) last.push(job); else out.push([job]);
+  }
+  return out;
 };
 
 //번역 요청 여러 개의 결과를 합친다: 성공한 것만 모으고, 실패가 있으면 첫 에러를 돌려준다
@@ -772,7 +786,7 @@ const setErased = (page: string, image: string) => {
       await ensureLooks(page, done[page], erasedNow[page] ?? inpaintedImgs[page]);
     }
     //설정의 효과음 그리기에서 Codex 를 고른 크기의 효과음은 Codex 가 원본 상자에서 지우기·그리기를 한 번에 한다 (12-02). 같은 번역문으로 이미 그린 것은 다시 안 그린다
-    //모든 쪽을 한꺼번에 보낸다. 동시에 도는 수는 백엔드가 32개로 막는다
+    //모든 쪽을 한꺼번에 보낸다: 상자 수가 고르게 6묶음 이하로 묶어 (요청 6개). 동시에 도는 수는 백엔드가 32개로 막는다
     const codexJobs: [string, Content[]][] = [];
     for (const page of targets) {
       const pageW = (await loadImage(page)).naturalWidth;
@@ -783,7 +797,7 @@ const setErased = (page: string, image: string) => {
     if (codexJobs.length) {
       const total = codexJobs.reduce((n, [, cs]) => n + cs.length, 0);
       setProgress(`Rendering ${total} sound effects with Codex...`);
-      const drawn = await Promise.all(codexJobs.map(([page, cs]) => codexLetter(page, cs).catch(() => 0)));
+      const drawn = await Promise.all(splitJobs(codexJobs).map((jobs) => codexLetter(jobs).catch(() => 0)));
       codexFailed = total - drawn.reduce((a, b) => a + b, 0);
     }
     setView("rendered");
@@ -1404,14 +1418,19 @@ const setErased = (page: string, image: string) => {
   };
   //고른 여러 상자의 서식을 한 번에 바꾼다 (TEXT 목록 위 Select 줄 아래의 칸, 11-27)
   //Codex 로 효과음을 그려 상자에 그림(art)으로 넣는다 (12-02). 돌려주는 것: 그린 상자 수
-  const codexLetter = async (page: string, cs: Content[]) => {
-    const todo = cs.filter((c) => c.sfx && c.translated?.trim());
+  //jobs = [쪽, 상자들] 여러 개를 요청 하나로 (12-03). 돌려주는 것: 그린 상자 수
+  const codexLetter = async (jobs: [string, Content[]][]) => {
+    const todo = jobs.map(([page, cs]) => [page, cs.filter((c) => c.sfx && c.translated?.trim())] as [string, Content[]]).filter(([, cs]) => cs.length);
     if (!todo.length) return 0;
-    const got = await post_letter(page, todo, censorImgs[page], settings.renderCodex, settings.codexHost);
-    setPageContents((prev) => ({ ...prev, [page]: (prev[page] ?? []).map((c) => { const g = got[c.id]; return g?.png ? { ...c, art: { png: g.png, text: g.text!, box: g.box! } } : c; }) }));
-    const bad = Object.values(got).filter((g) => g.error);
+    const got = await post_letter(todo.map(([page, cs]) => [page, cs, censorImgs[page]]), settings.renderCodex, settings.codexHost);
+    setPageContents((prev) => {
+      const next = { ...prev };
+      todo.forEach(([page], k) => { next[page] = (prev[page] ?? []).map((c) => { const g = got[k]?.[c.id]; return g?.png ? { ...c, art: { png: g.png, text: g.text!, box: g.box! } } : c; }); });
+      return next;
+    });
+    const bad = got.flatMap((g) => Object.values(g)).filter((g) => g.error);
     if (bad.length) setProgress(`Render with Codex: ${bad.length} failed · ${bad[0].error}`);
-    return todo.length - bad.length;
+    return todo.reduce((n, [, cs]) => n + cs.length, 0) - bad.length;
   };
   //다시 그리기 (TEXT 칸의 Render 버튼, 12-01): Font = 그 글자에 따로 고른 폰트와 Codex 그림을 지워 설정의 폰트(효과음은 큰 글씨·작은 글씨 폰트)로 다시 그린다
   //Codex (12-02) = 고른 효과음을 Codex 가 원본 글씨 모양대로 그린다 (대사는 폰트 그대로)
@@ -1421,7 +1440,7 @@ const setErased = (page: string, image: string) => {
       const boxes = (page ? pageContents[page] ?? [] : []).filter((c) => ids.includes(c.id) && c.sfx && c.translated?.trim());
       if (!page || !boxes.length) return setProgress("Render with Codex: choose sound effects that have a translation");
       setProgress(`Rendering ${boxes.length} with Codex...`);
-      void codexLetter(page, boxes).then((n) => { editMany(ids, { hold: undefined }); setView("rendered"); if (n) setProgress(`Rendered ${n} with Codex`); }).catch((e) => setProgress(`Render error: ${(e as Error).message}`));
+      void codexLetter([[page, boxes]]).then((n) => { editMany(ids, { hold: undefined }); setView("rendered"); if (n) setProgress(`Rendered ${n} with Codex`); }).catch((e) => setProgress(`Render error: ${(e as Error).message}`));
       return;
     }
     if (!page) return;

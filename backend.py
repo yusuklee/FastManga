@@ -208,30 +208,39 @@ async def inpaint_lama_route(file: UploadFile, contents: str = Form(...), model:
 
 #Codex 로 효과음 바꾸기 (Process/codex_image.py replace_box, 12-02 사용자가 정한 합치는 방식): 원본 쪽 + 상자들 → 상자마다 탐지 상자(pos)만 잘라
 #글자 마스크 칠한 그림·번역문과 함께 보내 "원문을 지우고 번역문을 원문 스타일로 써라" 한 번에. 받은 그림을 상자 크기로 맞춘다
-#돌려주는 것: 상자 id 마다 {png: 상자 그림 base64, text: 쓴 번역문, box: 놓을 자리} 또는 {error}. 화면이 이 그림을 그 자리에 얹는다 (sfx.ts)
+#돌려주는 것: 쪽마다 {상자 id: {png: 상자 그림 base64, text: 쓴 번역문, box: 놓을 자리} 또는 {error}} 의 목록 (보낸 쪽 순서). 화면이 이 그림을 그 자리에 얹는다 (sfx.ts)
+#한 요청에 여러 쪽 (12-03): file · contents 를 쪽 수만큼 같은 순서로 보낸다. 검열 붓 자리(censor)는 있는 쪽만, 파일 이름 = 쪽 순번 (예: "2.png")
+#  화면(브라우저)은 같은 서버에 요청을 동시에 6개까지만 보내서, 쪽마다 요청 하나면 32자리를 다 못 쓴다 → PROCESS 는 쪽들을 6묶음 이하로 묶어 보낸다
 #(나눠서 그리던 letter_box 는 혹시 몰라 codex_image.py 에 남겨 뒀다)
 #상자들은 동시에 보낸다 (12-02): 앱 전체에서 한 번에 최대 32개 (CODEX_POOL). 여러 쪽의 요청이 함께 와도 32개를 넘지 않는다
 CODEX_POOL = ThreadPoolExecutor(32)
 
 
 @app.post("/codex_letter")
-async def codex_letter_route(file: UploadFile, contents: str = Form(...), censor: UploadFile | None = None, codex: str = Form("{}")):   # codex = {host, effort, image} (12-03, codex_image.py opts)
+async def codex_letter_route(request: Request):
     from Process import codex_image, inpaint
-    page = Image.open(io.BytesIO(await file.read())).convert("RGB")
-    hide = await censor_mask(censor)
-    opts = json.loads(codex)
+    form = await request.form()
+    opts = json.loads(form.get("codex") or "{}")   # codex = {host, effort, image, quality} (12-03, codex_image.py opts)
+    censors = {int(f.filename.split(".")[0]): f for f in form.getlist("censor")}
+    jobs = []   # (쪽 순번, 쪽 그림, 가린 자리, 상자)
+    for k, (file, contents) in enumerate(zip(form.getlist("file"), form.getlist("contents"))):
+        page = Image.open(io.BytesIO(await file.read())).convert("RGB")
+        hide = await censor_mask(censors.get(k))
+        jobs += [(k, page, hide, c) for c in json.loads(contents)]
 
-    def one(c):
+    def one(job):
+        _, page, hide, c = job
         (x1, y1, x2, y2), m = inpaint.box_crop(page, c)   # 탐지 상자 그대로만 보낸다
         im = codex_image.replace_box(page.crop((x1, y1, x2, y2)), c["translated"], m, c.get("word") or "", None if hide is None else hide[y1:y2, x1:x2], opts)
         return {"png": codex_image.png_b64(im), "text": c["translated"], "box": [x1, y1, x2, y2]}
-    cs = json.loads(contents)
     loop = asyncio.get_running_loop()
-    got = await asyncio.gather(*[loop.run_in_executor(CODEX_POOL, one, c) for c in cs], return_exceptions=True)
-    for c, g in zip(cs, got):
+    got = await asyncio.gather(*[loop.run_in_executor(CODEX_POOL, one, j) for j in jobs], return_exceptions=True)
+    out = [{} for _ in form.getlist("file")]
+    for (k, _, _, c), g in zip(jobs, got):
         if isinstance(g, BaseException):
             print(f"[codex_letter] 상자 {c['id']} 실패: {str(g)[:300]}", flush=True)
-    return {c["id"]: ({"error": codex_image.why(g)} if isinstance(g, BaseException) else g) for c, g in zip(cs, got)}
+        out[k][c["id"]] = {"error": codex_image.why(g)} if isinstance(g, BaseException) else g
+    return out
 
 
 #FLUX.3 Klein (Process/flux.py): 처음 고를 때 실행 프로그램과 모델을 받는다
