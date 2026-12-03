@@ -1,4 +1,4 @@
-import os, json, re, time, zipfile, subprocess, threading, atexit, shutil, tempfile
+import os, json, re, time, zipfile, subprocess, threading, atexit, shutil, tempfile, webbrowser
 import requests
 from google import genai
 from google.genai import types, errors
@@ -119,7 +119,7 @@ NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 def cli_exe(name):
     exe = shutil.which(name)
     if not exe:
-        raise CliError(f"{CLI_NAME[name]} is not installed. Install it, then run `{name}` once in a terminal and log in.")
+        raise CliError(f"{CLI_NAME[name]} is not installed. Install it, then log in from Settings → Models.")
     return exe
 
 
@@ -156,7 +156,7 @@ def claude_result(d, model, n=0):
         raise Blocked("Claude refused this text")
     if d.get("is_error") or d.get("subtype") != "success":
         if not claude_cli_status()["logged_in"]:
-            raise CliError("Claude Code is not logged in. Run `claude` in a terminal and log in.")
+            raise CliError("Claude Code is not logged in. Log in from Settings → Models.")
         code = d.get("api_error_status")
         print(f"{model} (Claude Code) 에러 {code}", flush=True)
         raise errors.APIError(code if isinstance(code, int) and 400 <= code < 600 else 502, {"error": {"message": f"Claude Code: {str(d.get('result') or d.get('subtype'))[:300]}"}})
@@ -186,22 +186,28 @@ CODEX_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["t
 _codex_models = {"at": 0.0, "list": []}
 
 
+#공식 Codex App Server 를 띄우고 인사(initialize)까지 보낸다. 답 id 0 이 오면 initialized 를 보내야 한다
+def codex_server():
+    p = subprocess.Popen([cli_exe("codex"), "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
+                         errors="replace", env=cli_env("codex"), cwd=cli_work(), creationflags=NO_WINDOW)
+    stop = lambda: subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True, creationflags=NO_WINDOW) if os.name == "nt" else p.kill()
+
+    def send(m):
+        p.stdin.write(json.dumps(m) + "\n")
+        p.stdin.flush()
+    send({"method": "initialize", "id": 0, "params": {"clientInfo": {"name": "fastmanga", "title": "FastManga", "version": "1"}}})
+    return p, send, stop
+
+
 #이 ChatGPT 계정으로 쓸 수 있는 모델 (공식 Codex App Server 의 model/list). 5분 동안 기억한다
 def codex_models():
     if _codex_models["list"] and time.time() - _codex_models["at"] < 300:
         return _codex_models["list"]
     out = []
-    p = subprocess.Popen([cli_exe("codex"), "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
-                         errors="replace", env=cli_env("codex"), cwd=cli_work(), creationflags=NO_WINDOW)
-    stop = lambda: subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True, creationflags=NO_WINDOW) if os.name == "nt" else p.kill()
+    p, send, stop = codex_server()
     timer = threading.Timer(25, stop)
     timer.start()
-
-    def send(m):
-        p.stdin.write(json.dumps(m) + "\n")
-        p.stdin.flush()
     try:
-        send({"method": "initialize", "id": 0, "params": {"clientInfo": {"name": "fastmanga", "title": "FastManga", "version": "1"}}})
         for line in p.stdout:
             try:
                 m = json.loads(line)
@@ -236,6 +242,70 @@ def codex_cli_status():
     return {"installed": True, "logged_in": ok, "plan": text.split("using")[-1].strip() if ok and "using" in text else None, "models": codex_models() if ok else []}
 
 
+#로그인 · 로그아웃 (12-03, 설정 창의 버튼): 그 프로그램이 브라우저를 열어 로그인한다. 끝날 때까지(최대 10분) 기다린 뒤 상태를 돌려준다
+#Claude Code = `claude auth login` (구독). Codex = App Server 의 account/login/start 로 받은 OpenAI 로그인 주소를 브라우저로 열고 account/login/completed 를 기다린다
+LOGIN_WAIT = 600
+_logins = {}   # 이름 → 진행 중인 로그인을 멈추는 함수 (Cancel)
+
+
+def cli_login(name):
+    if name == "claude":
+        p = subprocess.Popen([cli_exe("claude"), "auth", "login"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             env=cli_env("claude"), cwd=cli_work(), creationflags=NO_WINDOW)
+        _logins[name] = p.kill
+        try:
+            p.wait(LOGIN_WAIT)
+        except subprocess.TimeoutExpired:
+            p.kill()
+        finally:
+            _logins.pop(name, None)
+        return claude_cli_status()
+    p, send, stop = codex_server()
+    _logins[name] = stop
+    timer = threading.Timer(LOGIN_WAIT, stop)
+    timer.start()
+    login, fail = None, None
+    try:
+        for line in p.stdout:
+            try:
+                m = json.loads(line)
+            except ValueError:
+                continue
+            if m.get("id") == 0:
+                send({"method": "initialized", "params": {}})
+                send({"method": "account/login/start", "id": 1, "params": {"type": "chatgpt", "useHostedLoginSuccessPage": True, "appBrand": "codex"}})
+            elif m.get("id") == 1:
+                r = m.get("result") or {}
+                login, url = r.get("loginId"), str(r.get("authUrl") or "")
+                if not login or not url.startswith("https://auth.openai.com/"):   # OpenAI 로그인 주소만 연다
+                    fail = "no login address from Codex"
+                    break
+                webbrowser.open(url)
+            elif m.get("method") == "account/login/completed" and (m.get("params") or {}).get("loginId") == login:
+                if not m["params"].get("success"):
+                    fail = m["params"].get("error") or "login failed"
+                break
+    finally:
+        timer.cancel()
+        stop()
+        _logins.pop(name, None)
+    _codex_models["list"] = []
+    if fail:
+        raise CliError(f"Codex: {fail}")
+    return codex_cli_status()
+
+
+def cli_login_cancel(name):
+    if name in _logins:
+        _logins[name]()
+
+
+def cli_logout(name):
+    cli_run(name, ["auth", "logout"] if name == "claude" else ["logout"], timeout=30)
+    _codex_models["list"] = []
+    return claude_cli_status() if name == "claude" else codex_cli_status()
+
+
 #Codex 에 한 번 묻고 마지막 답 글을 받는다. schema = 답 모양
 def codex_run(prompt, schema, model, effort):
     tag = f"{time.time_ns()}_{threading.get_ident()}"
@@ -261,7 +331,7 @@ def codex_run(prompt, schema, model, effort):
         text = ""
     if r.returncode != 0 or not text.strip():
         if not codex_cli_status()["logged_in"]:
-            raise CliError("Codex is not logged in. Run `codex` in a terminal and log in.")
+            raise CliError("Codex is not logged in. Log in from Settings → Models.")
         code, msg = 502, (r.stderr.strip().splitlines() or ["no output"])[-1]
         for line in r.stderr.splitlines():   # 마지막 "ERROR: {...}" 줄에 이유가 있다
             if line.startswith("ERROR:"):

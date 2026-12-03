@@ -80,7 +80,7 @@ def get_page(name, page):
              "word": c.get("word", ""),  # 원문
              "translated": c.get("translated", ""),  # 번역문
              "sfx": bool(c.get("sfx")),  # 효과음인지
-             "mask": "auto" if c.get("mask") else "none"}  # 글자 마스크: Codex 가 칠함 / OCR 때 SAM 2.1·CTD 가 만듦 / 없음 (12-03)
+             "mask": "auto" if c.get("mask") else "none"}  # 글자 마스크: OCR 때 SAM 2.1·CTD 가 만듦 / 없음 (12-03)
             for c in boxes]
 
 
@@ -205,7 +205,9 @@ def read_boxes(name, page, ids=None, ocr="hayai"):
     targets = _pick(boxes, ids) if ids else [c for c in boxes if not c.get("mask")]
     if not targets:
         return []
-    res = detect_ocr.ocr_boxes(Image.open(os.path.join(d, "pages", file)), [{k: c[k] for k in OCR_KEYS if k in c} for c in targets], ocr)
+    #Agent detect 상자(agent)는 원문을 같이 보낸다 → 글자는 안 읽고 그 원문을 쓰며 마스크·색·크기만 잰다 (화면의 read_ocr 과 같다, 12-03)
+    send = [{**{k: c[k] for k in OCR_KEYS if k in c}, **({"agent": True, "word": c["word"]} if c.get("agent") else {})} for c in targets]
+    res = detect_ocr.ocr_boxes(Image.open(os.path.join(d, "pages", file)), send, ocr)
     got = {r["id"]: r for r in res}
     want = {c["id"] for c in targets}
     with project_lock(name):   # 읽는 동안 바뀌었을 수 있으니 다시 불러와 그 상자들만 바꾼다
@@ -261,8 +263,9 @@ def set_words(name, page, words):
     return len(texts)
 
 
-#상자를 (다시) 지운다. ids 를 안 주면 읽은 상자 전부. model = "lama" 또는 "flux"
-#이미 지운 그림이 있으면 그 상자 자리만 원본으로 되돌린 뒤 그 위에 다시 지운다 (TEXT 칸의 Erase 버튼과 같은 순서). 돌려주는 것: 지운 상자 수
+#상자를 (다시) 지운다. ids 를 안 주면 읽은 상자(마스크 있는 상자) 전부. model = "lama" 또는 "flux"
+#이미 지운 그림이 있으면 그 상자 자리만 원본으로 되돌린 뒤 그 위에 다시 지운다 (TEXT 칸의 Erase 버튼과 같다, 12-03):
+#  마스크가 없는 상자(Agent detect 상자 등)는 상자 전체를 지우고, 지운 상자에는 wiped 를 적는다 (빼면 그 자리를 원본으로 되돌리려고). 돌려주는 것: 지운 상자 수
 def erase(name, page, ids=None, model="lama"):
     #모델은 에이전트가 그림을 보고 스스로 고른다: lama = 빠름(기본), flux = 느리지만 그림 위 글자를 더 깨끗이
     if model not in ("lama", "flux"):
@@ -278,20 +281,22 @@ def erase(name, page, ids=None, model="lama"):
         meta = load_meta(d)
         file = _file(meta, page)
         boxes = meta.get("contents", {}).get(file, [])
-        targets = [c for c in (_pick(boxes, ids) if ids else boxes) if c.get("mask")]
+        targets = _pick(boxes, ids) if ids else [c for c in boxes if c.get("mask")]
         if not targets:
-            raise ValueError("nothing to erase: these boxes have not been read yet. Call read_boxes first.")
+            raise ValueError("nothing to erase: this page has no read boxes. Give the box ids to erase.")
         original = Image.open(os.path.join(d, "pages", file))
         base = original
         if file in meta.get("erased", []):
             base = inpaint.restore(original, Image.open(os.path.join(d, "erased", file + ".png")), targets)
-        out = inpaint.inpaint_lama(base, targets, tile=2048 if model == "flux" else None, model=model)   # FLUX 는 상자를 안 쪼개게 조각을 크게. censor = 검열 붓 자리 (Codex 만 씀)
+        out = inpaint.inpaint_lama(base, targets, tile=2048 if model == "flux" else None, model=model)   # FLUX 는 상자를 안 쪼개게 조각을 크게. 마스크가 없는 상자는 상자 전체
+        for c in targets:
+            c["wiped"] = True
         _save_erased(d, meta, file, out)
         save_meta(d, meta)
     return len(targets)
 
 
-#상자를 뺀다. 이미 지운 상자는 그 자리를 원본 그림으로 되돌린다 (TEXT 칸의 Delete, + 도구의 휴지통과 같은 일). 돌려주는 것: 뺀 상자 수
+#상자를 뺀다. 이미 지운 상자(마스크가 있거나 erase 로 지운 상자)는 그 자리를 원본 그림으로 되돌린다 (TEXT 칸의 Delete, + 도구의 휴지통과 같은 일). 돌려주는 것: 뺀 상자 수
 def delete_boxes(name, page, ids):
     d = project_dir(name)
     with project_lock(name):
@@ -299,7 +304,7 @@ def delete_boxes(name, page, ids):
         file = _file(meta, page)
         boxes = meta.get("contents", {}).get(file, [])
         gone = _pick(boxes, ids)
-        erased = [c for c in gone if c.get("mask")]
+        erased = [c for c in gone if c.get("mask") or c.get("wiped")]
         if erased and file in meta.get("erased", []):
             _, inpaint = _models()
             back = inpaint.restore(Image.open(os.path.join(d, "pages", file)), Image.open(os.path.join(d, "erased", file + ".png")), erased)

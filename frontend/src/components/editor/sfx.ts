@@ -411,7 +411,7 @@ export function drawSfx(ctx: CanvasRenderingContext2D, contents: Content[], W: n
     if (c.hold) continue;   //Agent detect 로 채우고 아직 안 그린 상자 (PROCESS · Render 를 누르면 뗀다)
     const L = c.look;
     const art = c.sfx ? artOf(c) : undefined;
-    if (art) {   //Codex 가 그린 그림 (12-02): 놓을 자리(손잡이로 바꿨으면 그 자리)에 늘려 그리고, 사용자가 돌렸으면 돌린다 (당근처럼)
+    if (art) {   //Codex 가 그린 그림 (12-02): 놓을 자리(손잡이로 바꿨으면 그 자리)에 늘려 그리고, 사용자가 돌렸으면 돌린다
       const [x1, y1, x2, y2] = c.box ?? c.art!.box, [dx, dy] = c.move ?? [0, 0];
       const w = x2 - x1, h = y2 - y1, cx = (x1 + x2) / 2 + dx, cy = (y1 + y2) / 2 + dy, ang = c.rotate_set ?? 0;
       ctx.save();

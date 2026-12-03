@@ -1,4 +1,4 @@
-#FLUX.3 Klein 으로 지우기 (11-27): stable-diffusion.cpp 의 sd-cli.exe 를 불러 조각 전체를 지시문대로 다시 그리게 한다 (코하루·당근과 같은 방식. 모델에 마스크는 안 준다)
+#FLUX.3 Klein 으로 지우기 (11-27): stable-diffusion.cpp 의 sd-cli.exe 를 불러 조각 전체를 지시문대로 다시 그리게 한다 (모델에 마스크는 안 준다)
 #LaMa 와 같은 흐름(inpaint.inpaint_lama)에서 모델만 바꿔 부른다. 조각은 하나씩 차례로 (실행 프로그램이 한 번에 그림 하나만 받는다)
 #처음 FLUX 를 고를 때 실행 프로그램 약 1GB 와 모델 6.7GB 를 앱 폴더의 flux/ 에 받는다 (FLUX_DIR 로 다른 폴더를 줄 수 있다)
 import os, subprocess, tempfile, threading, zipfile
@@ -16,8 +16,8 @@ MODELS = [("unsloth/flux-3-image-klein-GGUF", "flux-3-image-klein-UD-Q4_K_XL.ggu
           ("Qwen/Qwen3-VL-4B-Instruct-GGUF", "Qwen3VL-4B-Instruct-Q4_K_M.gguf"),
           ("black-forest-labs/FLUX.2-small-decoder", "full_encoder_small_decoder.safetensors")]
 TILE = 1024     # 한 번에 지울 조각의 최대 한 변 (LaMa 는 512). 큰 효과음이 여러 조각으로 쪼개지면 글자로 못 알아봐서 크게 잡는다
-STEPS = 4       # 당근과 같다 (24쪽 도퓻 두 상자: 4단계로 깨끗이 지움, 조각당 그리기 8초)
-#당근의 지시문. 코하루의 기본 지시문으로는 속이 빈 큰 가타카나를 그림으로 보고 남겼다
+STEPS = 4       # (24쪽 도퓻 두 상자: 4단계로 깨끗이 지움, 조각당 그리기 8초)
+#지우기 지시문. 코하루의 기본 지시문으로는 속이 빈 큰 가타카나를 그림으로 보고 남겼다
 PROMPT = "Remove all text and sound effects, including large bold black katakana lettering. Preserve the existing speech bubbles and the original artwork."
 
 status = {"state": "idle", "text": "", "pct": None}

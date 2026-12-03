@@ -25,7 +25,7 @@ def _tool(name, description, props, required=("page",)):
 TOOLS = [
     _tool("list_pages", "List the pages of the project: page number, how many text boxes it has, and whether its lettering has been erased.", {}, ()),
     _tool("get_page", "Get the text boxes of one page: id, pos [x0, y0, x1, y1], word (source text read by OCR), translated, sfx, "
-          "mask ('codex' = painted by Codex, 'auto' = made by OCR, 'none' = no mask yet).", {"page": PAGE}),
+          "mask ('auto' = made by OCR, 'none' = no mask yet).", {"page": PAGE}),
     _tool("view_page", "Look at a page. kind 'original' = the scan, 'erased' = the page after its lettering was erased, 'mask' = the scan with the boxes' text masks painted magenta. "
           "boxes=true draws the existing text boxes and their ids on the picture. crop=[x0, y0, x1, y1] (full-page pixels) zooms into a region.",
           {"page": PAGE, "kind": {"type": "string", "enum": ["original", "erased", "mask"]}, "boxes": {"type": "boolean"}, "crop": BOX}),
@@ -36,7 +36,7 @@ TOOLS = [
           {"page": PAGE, "translations": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "integer"}, "text": {"type": "string"}}, "required": ["id", "text"]}}}, ("page", "translations")),
     _tool("set_words", "Correct the source text of boxes when OCR misread it. Write what the lettering in the picture really says. Translation, position and mask stay as they are.",
           {"page": PAGE, "words": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "integer"}, "text": {"type": "string"}}, "required": ["id", "text"]}}}, ("page", "words")),
-    _tool("erase", "Erase the original lettering of boxes from the page picture. Without ids it erases every read box. "
+    _tool("erase", "Erase the original lettering of boxes from the page picture. Without ids it erases every read box. A box without a mask is erased as a whole box. "
           "model 'lama' = fast. 'flux' = slow, cleaner over artwork. Which one to try first is in your instructions.",
           {"page": PAGE, "ids": IDS, "model": {"type": "string", "enum": ["lama", "flux"]}}),
     _tool("delete_boxes", "Remove boxes. The area they erased goes back to the original picture.", {"page": PAGE, "ids": IDS}, ("page", "ids")),
@@ -185,7 +185,7 @@ def stop(chat):
         _kill(proc)
 
 
-#Codex 로 글 하나를 보낸다 (12-02. 당근은 codex app-server 를 쓰고, 우리는 더 단순한 codex exec --json 을 쓴다). 도구는 Claude Code 와 같은 agents_mcp.py
+#Codex 로 글 하나를 보낸다 (12-02, codex exec --json). 도구는 Claude Code 와 같은 agents_mcp.py
 #  지시문은 developer_instructions 로, 도구 승인은 default_tools_approval_mode="approve" 로 (묻지 않고 부른다). 사용자의 Codex 설정 파일은 안 읽는다(다른 도구 서버가 딸려 오지 않게)
 #  내는 줄: thread.started(대화 id) · item.started / item.completed(mcp_tool_call = 도구, agent_message = 글) · turn.completed · turn.failed / error
 def _codex(proc_box, chat, body, system, text, mcp, session, effort, line, images=()):
@@ -232,7 +232,7 @@ def _codex(proc_box, chat, body, system, text, mcp, session, effort, line, image
         yield line({"t": "done", "error": None, "session": session})
     else:
         if not fail and not codex_cli_status()["logged_in"]:
-            fail = "Codex is not logged in. Run `codex` in a terminal and log in."
+            fail = "Codex is not logged in. Log in from Settings → Models."
         tail = [x.strip() for x in err if x.strip() and "rmcp::transport" not in x]
         yield line({"t": "done", "error": (fail or (tail[-1] if tail else "Codex stopped without an answer"))[:400], "session": session})
 

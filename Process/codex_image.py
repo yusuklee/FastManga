@@ -1,14 +1,14 @@
 #Codex 그림 만들기로 효과음 바꾸기(한 번에 지우고 그리기) (12-02). 지우기만 하는 데는 안 쓴다 (12-03 사용자 결정)
-#  부르는 길은 당근(CarrotMangaTranslator) 기본값 그대로: Codex 로그인 정보(~/.codex/auth.json)로 chatgpt.com/backend-api/codex/responses 에 image_generation 도구를 붙여 보낸다.
-#  보내기 전에 `codex app-server` 의 account/read(refreshToken) 로 로그인을 새로 고친다 (당근 codexImageSession.js 와 같음)
-#  그리기 = 당근 방식: 원본 글자를 잘라 보내고 번역문만 단색 바탕에 그리게 한 뒤 바탕을 빼서 투명 PNG 로 돌려준다
+#  Codex 로그인 정보(~/.codex/auth.json)로 chatgpt.com/backend-api/codex/responses 에 image_generation 도구를 붙여 보낸다.
+#  보내기 전에 `codex app-server` 의 account/read(refreshToken) 로 로그인을 새로 고친다
+#  그리기: 원본 글자를 잘라 보내고 번역문만 단색 바탕에 그리게 한 뒤 바탕을 빼서 투명 PNG 로 돌려준다
 import os, io, json, math, time, base64, queue, threading, subprocess, urllib.request, urllib.error
 import numpy as np
 from PIL import Image
 
 URL = "https://chatgpt.com/backend-api/codex/responses"
-IMAGE_MODEL = "gpt-image-2.6-flare"   # 당근 기본값
-HOST_MODEL = "gpt-6-astra"            # 당근 기본값 (그림 요청을 맡는 모델)
+IMAGE_MODEL = "gpt-image-2.6-flare"   # 기본 그림 모델
+HOST_MODEL = "gpt-6-astra"            # 그림 요청을 맡는 모델 (설정값이 없을 때)
 IMAGE_MODELS = ("gpt-image-2.6-flare", "gpt-image-2.6-sunburst")   # 고를 수 있는 그림 모델 (12-03): flare = 빠름, sunburst = 최고 품질
 #opts (12-03, 효과음 그리기 설정·Render 톱니바퀴): {"host": 맡는 모델(비면 HOST_MODEL), "effort": 생각 수준(비면 안 보냄), "image": 그림 모델(비면 IMAGE_MODEL), "quality": 그림 품질(비면 auto)}
 QUALITIES = ("auto", "low", "medium", "high", "max")
@@ -27,7 +27,7 @@ def _auth():
         a = {}
     t = a.get("tokens") or {}
     if a.get("auth_mode") != "chatgpt" or not t.get("access_token") or not t.get("account_id"):
-        raise RuntimeError("Codex is not logged in with ChatGPT. Run `codex` once in a terminal and log in.")
+        raise RuntimeError("Codex is not logged in with ChatGPT. Log in from Settings → Models.")
     return t["access_token"], t["account_id"]
 
 
@@ -52,7 +52,7 @@ def _refresh():
         send({"method": "initialized"})
         send({"id": 2, "method": "account/read", "params": {"refreshToken": True}})
         if ((wait(2).get("account") or {}).get("type")) != "chatgpt":
-            raise RuntimeError("Codex is not logged in with ChatGPT. Run `codex` once in a terminal and log in.")
+            raise RuntimeError("Codex is not logged in with ChatGPT. Log in from Settings → Models.")
     finally:
         try:
             p.stdin.close()
@@ -61,7 +61,7 @@ def _refresh():
             p.kill()
 
 
-#그림 크기: 당근 resolveCodexImageSize 그대로 (16의 배수, 넓이 655,360~8,294,400, 비율 3:1 이내, 목표 넓이 = 원래 넓이 × 1.21)
+#그림 크기 (16의 배수, 넓이 655,360~8,294,400, 비율 3:1 이내, 목표 넓이 = 원래 넓이 × 1.21)
 def image_size(w, h):
     ratio = min(3, max(1 / 3, w / h))
     pixels = min(8_294_400, max(655_360, w * h * 1.21))
@@ -262,7 +262,7 @@ def replace_box(crop, text, mask=None, word="", hidden=None, opts=None):
     return _back(_ask(prompt + (HIDE_NOTE if hidden is not None else ""), images, W, H, opts), orig, hidden)
 
 
-#--- 그리기 (당근 codexTypesettingLettering.js 의 지시문과 바탕 빼기) ---
+#--- 그리기 (지시문과 바탕 빼기) ---
 INITIALS, VOWELS, FINALS = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ", "ㅏㅐㅑㅒㅓㅔㅕㅖㅗㅘㅙㅚㅛㅜㅝㅞㅟㅠㅡㅢㅣ", " ㄱㄲㄳㄴㄵㄶㄷㄹㄺㄻㄼㄽㄾㄿㅀㅁㅂㅄㅅㅆㅇㅈㅊㅋㅌㅍㅎ"
 
 
@@ -280,7 +280,7 @@ def _rgb(color):
     return [int(color[i:i + 2], 16) if len(color) >= i + 2 else 0 for i in (0, 2, 4)]
 
 
-#바탕색: 빨강·초록·파랑 중 글자색·테두리색에 가장 적게 든 채널 (당근 letteringMatteChannel)
+#바탕색: 빨강·초록·파랑 중 글자색·테두리색에 가장 적게 든 채널
 def matte_channel(color, outline):
     cs = [_rgb(color), _rgb(outline or "#ffffff")]
     return min([1, 2, 0], key=lambda a: sum(c[a] for c in cs))   # 같으면 초록 → 파랑 → 빨강
@@ -306,7 +306,7 @@ def letter_prompt(text, size, label, matte, rotate=0, anchor=False):
     return p
 
 
-#바탕 빼기 (당근 removeLetteringMatte): 네 모서리 중 바탕색이 가장 센 곳을 바탕으로, 픽셀마다 바탕이 섞인 만큼 투명하게 하고 색을 되돌린다
+#바탕 빼기: 네 모서리 중 바탕색이 가장 센 곳을 바탕으로, 픽셀마다 바탕이 섞인 만큼 투명하게 하고 색을 되돌린다
 def remove_matte(im, ch):
     a = np.array(im.convert("RGB")).astype(np.float64)
     others = [i for i in (0, 1, 2) if i != ch]
@@ -340,7 +340,7 @@ def letter_box(page, c, anchor=None):
              f"{json.dumps({'left': x1 == 0, 'top': y1 == 0, 'right': x2 == PW, 'bottom': y2 == PH})}")
     ch = matte_channel(c.get("color"), c.get("stroke"))
     place = [x1, y1, x2, y2]
-    if max(w, h) > 3 * min(w, h):   # 3:1 보다 길면 바탕색으로 캔버스를 넓혀 가운데에 둔다 (당근 codexLetteringCanvas.js)
+    if max(w, h) > 3 * min(w, h):   # 3:1 보다 길면 바탕색으로 캔버스를 넓혀 가운데에 둔다
         cw, chh = max(w, math.ceil(h / 3)), max(h, math.ceil(w / 3))
         left, top = (cw - w) // 2, (chh - h) // 2
         canvas = Image.new("RGB", (cw, chh), tuple(255 if i == ch else 0 for i in range(3)))

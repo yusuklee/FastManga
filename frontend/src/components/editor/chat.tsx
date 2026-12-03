@@ -93,7 +93,7 @@ export function Chat({ hidden, project, page, selected, source, target, ocr, set
     r.stop.abort();
   };
   useEffect(() => stop, []);   //프로젝트를 나가면 멈춘다
-  //상대를 바꾸면 그쪽의 새 대화로 시작한다 (당근과 같음). Claude Code 의 대화를 Codex 가 이어 갈 수는 없다
+  //상대를 바꾸면 그쪽의 새 대화로 시작한다. Claude Code 의 대화를 Codex 가 이어 갈 수는 없다
   const first = useRef(true);
   useEffect(() => {
     if (first.current) { first.current = false; return; }

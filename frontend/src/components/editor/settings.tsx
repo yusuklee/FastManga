@@ -68,16 +68,40 @@ const FIELDS = {
 
 //구독 방식: 이 PC 의 Claude Code / Codex 가 깔려 있는지·로그인돼 있는지 (백엔드 /claude_cli/status, /codex_cli/status). Codex 는 이 계정의 모델 목록도 같이 온다
 export type CliState = { installed: boolean; logged_in: boolean; plan: string | null; models: { id: string; name: string; default: boolean }[] };
+//계정 칸 (12-03): Models 탭 맨 위에 Claude Code · Codex 를 한 줄씩. 그림은 CHAT 칸과 같은 파일 (Codex 영상은 바탕이 검정이라 CHAT 칸처럼 섞고, 가운데 공만 크게 잘라 보인다)
+const CLI_LOGO = { claude: `${import.meta.env.BASE_URL}chat/claude.gif`, codex: `${import.meta.env.BASE_URL}chat/codex.mp4` };
 function CliStatus({ t, kind, onState }: { t: (s: string, vars?: Record<string, string | number>) => string; kind: "claude" | "codex"; onState?: (s: CliState) => void }) {
   const [st, setSt] = useState<CliState | null>(null);
+  const [busy, setBusy] = useState<"login" | "logout" | null>(null);   //로그인 · 로그아웃 중 (12-03)
+  const [err, setErr] = useState("");
   const name = kind === "claude" ? "Claude Code" : "Codex";
+  const put = (s: CliState) => { setSt(s); onState?.(s); };
   useEffect(() => {
     const none = { installed: false, logged_in: false, plan: null, models: [] };
-    fetch(`${API}/${kind}_cli/status`).then((r) => r.json()).catch(() => none).then((s: CliState) => { setSt(s); onState?.(s); });
+    fetch(`${API}/${kind}_cli/status`).then((r) => r.json()).catch(() => none).then(put);
   }, [kind]);
+  //로그인 = 그 프로그램이 브라우저를 열고, 브라우저에서 끝낼 때까지 기다린다. 로그아웃 = 바로
+  const account = (action: "login" | "logout") => {
+    setBusy(action); setErr("");
+    fetch(`${API}/cli/${kind}/${action}`, { method: "POST" }).then(async (r) => { if (!r.ok) throw new Error((await r.json().catch(() => null))?.detail ?? r.statusText); return r.json(); })
+      .then(put).catch((e) => setErr((e as Error).message)).finally(() => setBusy(null));
+  };
   const ok = !!st?.logged_in;
-  const text = !st ? t("Checking {name}...", { name }) : !st.installed ? t("{name} is not installed on this PC.", { name }) : !st.logged_in ? t("{name} is not logged in. Run `{cmd}` in a terminal and log in.", { name, cmd: kind }) : t("{name}: logged in ({plan})", { name, plan: st.plan ?? "?" });
-  return <p data-cli-status={!st ? "checking" : ok ? "ok" : "no"} className={`mt-3 text-[11px] font-medium ${!st ? "text-muted-foreground" : ok ? "text-green-600" : "text-red-500"}`}>{text}</p>;
+  const text = busy === "login" ? t("Logging in... finish in the browser") : busy === "logout" ? t("Logging out...")
+    : !st ? t("Checking...") : !st.installed ? t("Not installed on this PC") : !st.logged_in ? t("Not logged in") : t("Logged in ({plan})", { plan: st.plan ?? "?" });
+  const btn = "h-7 shrink-0 rounded-md border px-3 text-xs font-medium text-foreground hover:bg-muted";
+  return (
+    <div data-cli-row={kind} className="flex flex-wrap items-center gap-3 py-1.5">
+      {kind === "codex"
+        ? <span className="block h-9 w-9 shrink-0 overflow-hidden"><video src={CLI_LOGO.codex} autoPlay loop muted playsInline className="h-full w-full origin-[47%_42%] scale-[1.8] object-cover object-[47%_42%] brightness-150 contrast-150 invert mix-blend-multiply dark:invert-0 dark:mix-blend-screen" /></span>
+        : <img src={CLI_LOGO.claude} alt="" className="h-9 w-9 shrink-0 object-contain [image-rendering:pixelated]" />}
+      <span className="w-24 shrink-0 text-sm font-medium">{name}</span>
+      <p data-cli-status={busy ?? (!st ? "checking" : ok ? "ok" : "no")} className={`min-w-0 flex-1 text-[11px] font-medium ${busy || !st ? "text-muted-foreground" : ok ? "text-green-600" : "text-red-500"}`}>{text}</p>
+      {st?.installed && !busy && <button type="button" data-cli-account={ok ? "logout" : "login"} className={btn} onClick={() => account(ok ? "logout" : "login")}>{t(ok ? "Log out" : "Log in")}</button>}
+      {busy === "login" && <button type="button" data-cli-account="cancel" className={btn} onClick={() => fetch(`${API}/cli/${kind}/cancel`, { method: "POST" })}>{t("Cancel")}</button>}
+      {err && <p data-cli-error className="w-full pl-12 text-[11px] text-red-500">{err}</p>}
+    </div>
+  );
 }
 
 export const LOCAL_MODELS: { id: string; name: string; size: string }[] = [
@@ -440,6 +464,10 @@ export const SettingsDialog = memo(function SettingsDialog({
 
             {tab === "models" && (
               <>
+                <Section title={t("Accounts")}>
+                  <CliStatus t={t} kind="claude" />
+                  <CliStatus t={t} kind="codex" onState={(s) => setCodexModels(s.models)} />
+                </Section>
                 <Section title={t("OCR model")}>
                   <select className={`${selectCls} w-64`} value={settings.ocr} onChange={(e) => set({ ocr: e.target.value as OcrModel })}>
                     <option value="paddle">PaddleOCR</option>
@@ -493,7 +521,6 @@ export const SettingsDialog = memo(function SettingsDialog({
                           {EFFORTS.map((m) => <option key={m} value={m}>{t(m)}</option>)}
                         </select>
                       </Row>
-                      <CliStatus key="claude" t={t} kind="claude" />   {/* key: 방식을 바꾸면 새로 만들어서, 앞 프로그램의 상태가 잠깐 남아 보이지 않게 한다 */}
                     </>
                   ) : settings.via === "codex" ? (
                     <>
@@ -508,7 +535,6 @@ export const SettingsDialog = memo(function SettingsDialog({
                           {EFFORTS.map((m) => <option key={m} value={m}>{t(m)}</option>)}
                         </select>
                       </Row>
-                      <CliStatus key="codex" t={t} kind="codex" onState={(s) => setCodexModels(s.models)} />
                     </>
                   ) : (<>
                   <Row label={t("Provider")}>

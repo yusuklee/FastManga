@@ -6,7 +6,7 @@ from PIL import Image
 import io, os, json, asyncio
 from concurrent.futures import ThreadPoolExecutor
 from Process import setup
-from Process.translate import req_and_fill_res, local_prepare, local_status, claude_cli_status, codex_cli_status
+from Process.translate import req_and_fill_res, local_prepare, local_status, claude_cli_status, codex_cli_status, cli_login, cli_login_cancel, cli_logout, CliError
 from fonts.fonts import list_fonts, font_sets, FONTS_DIR
 from google.genai import errors as genai_errors
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -137,6 +137,17 @@ def claude_cli_status_route():
 @app.get("/codex_cli/status")
 def codex_cli_status_route():
     return codex_cli_status()
+
+
+#Claude Code · Codex 로그인 · 로그아웃 (12-03, 설정 창의 버튼). 로그인은 브라우저에서 끝날 때까지 기다렸다가 상태를 돌려준다
+@app.post("/cli/{name}/{action}")
+def cli_account_route(name: str, action: str):
+    if name not in ("claude", "codex") or action not in ("login", "logout", "cancel"):
+        raise HTTPException(404, "unknown")
+    try:
+        return cli_login(name) if action == "login" else cli_logout(name) if action == "logout" else cli_login_cancel(name)
+    except CliError as e:
+        raise HTTPException(400, str(e))
 
 
 #채팅 (Process/agents_chat.py, 12-01): 화면의 CHAT 칸 → Claude Code. 답은 한 줄에 JSON 하나씩 흘려보낸다

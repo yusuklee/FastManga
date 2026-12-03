@@ -799,7 +799,7 @@ const setErased = (page: string, image: string) => {
     if (!page) return;
     setPageContents((prev) => ({ ...prev, [page]: ungroup(prev[page] ?? [], id, true).filter((c) => c.id !== id) }));
   }, [selectedPage]);
-  //도구 (12-02, 당근처럼 그림 칸 왼쪽의 세로 줄. 예전에는 위쪽 ＋ 버튼을 눌러야 나왔다): 고르기(기본) · 손바닥 · 영역 추가 · 휴지통 · 잇기 · 지우기 붓
+  //도구 (12-02, 그림 칸 왼쪽의 세로 줄. 예전에는 위쪽 ＋ 버튼을 눌러야 나왔다): 고르기(기본) · 손바닥 · 영역 추가 · 휴지통 · 잇기 · 지우기 붓
   //  addingBox = 영역 도구(추가·휴지통·잇기·붓) 중 하나를 쓰는 중, hand = 손바닥 도구(끌어서 그림을 옮긴다). 둘 다 아니면 고르기
   const [hand, setHand] = useState(false);
   const pan = useRef<{ x: number; y: number; sl: number; st: number } | null>(null);
@@ -1805,7 +1805,7 @@ const setErased = (page: string, image: string) => {
               </div>
             </div>
            </div>
-           {/* 도구 줄 (12-02, 당근처럼 그림 칸 왼쪽): 고르기 · 손바닥 · 영역 추가 · 휴지통 · 잇기 · 지우기 붓 | 이 쪽을 원본 그림으로 되돌리기(누르면 바로 하는 일) | 도구 줄 숨기기 */}
+           {/* 도구 줄 (12-02, 그림 칸 왼쪽): 고르기 · 손바닥 · 영역 추가 · 휴지통 · 잇기 · 지우기 붓 | 이 쪽을 원본 그림으로 되돌리기(누르면 바로 하는 일) | 도구 줄 숨기기 */}
            {!toolsOpen && (
              <button type="button" data-tools-show className="absolute left-3 top-3 z-20 flex h-8 w-8 items-center justify-center rounded-lg border bg-background/90 text-xs shadow-sm backdrop-blur hover:bg-muted" onClick={() => setToolsOpen(true)} title="Show tools">›</button>
            )}
@@ -1863,7 +1863,7 @@ const setErased = (page: string, image: string) => {
                </label>
              )}
            </div>
-           {/* 보기 조절 (12-02, 당근처럼 그림 칸 오른쪽 아래): 지금 배율. 누르면 − · + 가 뜬다. Ctrl+휠 = 확대·축소, Ctrl+0 = 화면 맞춤. 맞춤 방식 목록은 넣었다가 뺐다 */}
+           {/* 보기 조절 (12-02, 그림 칸 오른쪽 아래): 지금 배율. 누르면 − · + 가 뜬다. Ctrl+휠 = 확대·축소, Ctrl+0 = 화면 맞춤. 맞춤 방식 목록은 넣었다가 뺐다 */}
            <div data-view-control className="absolute bottom-5 right-5 z-20 text-xs">
              {viewMenu && (
                <div data-view-menu className="absolute bottom-9 right-0 flex w-32 items-center overflow-hidden rounded-lg border bg-background shadow-md">
