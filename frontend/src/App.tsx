@@ -12,6 +12,7 @@ export type ProjectDetail = {
   contents: Record<string, Content[]>;
   erased: Record<string, string>;
   censor?: Record<string, string>; //검열 붓으로 가린 자리 PNG (12-03)
+  gpt?: Record<string, string>; //Send GPT 로 받은 번역된 쪽 그림 (12-04)
 };
 
 //데스크톱 앱(pywebview)이면 window.pywebview.api 가 있다. 폴더 선택창을 앱이 직접 띄운다

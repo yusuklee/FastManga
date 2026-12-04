@@ -243,6 +243,24 @@ async def codex_letter_route(request: Request):
     return out
 
 
+#Send GPT (12-04): 쪽 그림을 통째로 Codex 그림 모델에 보내 번역된 그림을 받는다 (codex_image.translate_page). 요청 하나에 여러 쪽 (file 을 쪽 수만큼, censor 파일 이름 = 쪽 순번)
+#쪽들은 효과음 Codex 와 같은 자리(CODEX_POOL, 동시 32개)에서 돈다. 돌려주는 것: 쪽마다 {png} 또는 {error} (보낸 순서)
+@app.post("/codex_page")
+async def codex_page_route(request: Request):
+    from Process import codex_image
+    form = await request.form()
+    opts = json.loads(form.get("codex") or "{}")
+    lang = form.get("target") or "Korean"
+    censors = {int(f.filename.split(".")[0]): f for f in form.getlist("censor")}
+    jobs = [(Image.open(io.BytesIO(await f.read())).convert("RGB"), await censor_mask(censors.get(k))) for k, f in enumerate(form.getlist("file"))]
+    loop = asyncio.get_running_loop()
+    got = await asyncio.gather(*[loop.run_in_executor(CODEX_POOL, lambda j=j: codex_image.png_b64(codex_image.translate_page(j[0], lang, j[1], opts))) for j in jobs], return_exceptions=True)
+    for g in got:
+        if isinstance(g, BaseException):
+            print(f"[codex_page] 실패: {str(g)[:300]}", flush=True)
+    return [{"error": codex_image.why(g, "")} if isinstance(g, BaseException) else {"png": g} for g in got]
+
+
 #FLUX.3 Klein (Process/flux.py): 처음 고를 때 실행 프로그램과 모델을 받는다
 @app.post("/flux/prepare")
 def flux_prepare():

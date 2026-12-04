@@ -242,11 +242,11 @@ def _bands(out, ref):
 
 
 #Codex 실패를 화면에 보일 짧은 글로 (12-03). OpenAI 안전 검사가 막으면 그 이유를 쉽게 (우회하지 않는다)
-def why(e):
+def why(e, tip=" Use LaMa or FLUX for this box."):   #tip = 거절됐을 때 붙이는 말 (Send GPT 는 "")
     s = str(e)
     if "safety system" in s or "safety_violations" in s:
         kind = s.split("safety_violations=[", 1)[1].split("]", 1)[0] if "safety_violations=[" in s else ""
-        return f"Codex refused: OpenAI's safety system flagged this picture{f' ({kind})' if kind else ''}. Use LaMa or FLUX for this box."
+        return f"Codex refused: OpenAI's safety system flagged this picture{f' ({kind})' if kind else ''}.{tip}"
     return s.replace("Codex image: ", "Codex: ", 1)[:300]
 
 
@@ -287,6 +287,16 @@ def replace_box(crop, text, mask=None, word="", hidden=None, opts=None):
     if note:   # 사용자가 Render 톱니바퀴에 적은 요구사항 (12-03)
         prompt += f"\nAdditional request from the user: {note}"
     return _back(_ask(prompt + (HIDE_NOTE if hidden is not None else ""), images, W, H, opts), orig, hidden)
+
+
+#--- 쪽 통째로 번역 (Send GPT, 12-04 사용자 결정) ---
+#쪽 그림을 통째로 보내 "번역해 줘, 스타일은 그대로" 만 시킨다 (지시문 = 사용자가 정한 글). 돌려주는 것: 원본 크기의 그림 (화면의 Translated 보기에 그대로)
+PAGE = "이 그림을 {lang} 언어로 번역해줘. 스타일은 그대로 유지한 채로."
+
+
+def translate_page(page, lang, hidden=None, opts=None):
+    orig, (page, hidden) = page, _hide(page, hidden)
+    return _back(_ask(PAGE.format(lang=lang) + (HIDE_NOTE if hidden is not None else ""), [page], *page.size, opts), orig, hidden)
 
 
 #--- 그리기 (지시문과 바탕 빼기) ---

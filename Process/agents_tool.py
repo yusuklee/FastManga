@@ -310,11 +310,12 @@ def reset_page(name, page):
         meta = load_meta(d)
         file = _file(meta, page)
         n = len(meta.get("contents", {}).pop(file, []))
-        path = os.path.join(d, "erased", file + ".png")
-        if os.path.isfile(path):
-            os.remove(path)
-        if file in meta.get("erased", []):
-            meta["erased"].remove(file)
+        for kind in ("erased", "gpt"):   # Send GPT 그림도 버린다 (12-04)
+            path = os.path.join(d, kind, file + ".png")
+            if os.path.isfile(path):
+                os.remove(path)
+            if file in meta.get(kind, []):
+                meta[kind].remove(file)
         save_meta(d, meta)
     return n
 

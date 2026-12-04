@@ -15,10 +15,10 @@ export const GUIDES: Record<GuideId, { name: Record<UiLang, string>; pages: Page
     pages: [
       {
         img: "start1.webp",
-        en: ["Press PROCESS to translate", "Click the orange PROCESS button at the top right, choose the pages and press Start.", "It finds the text, reads it, translates it, erases the original and writes the translation in one go.", "PROCESS ALL starts with every page selected."],
-        ko: ["PROCESS 를 누르면 번역이 시작됩니다", "오른쪽 위 주황색 PROCESS 버튼을 누르고, 쪽을 고른 뒤 Start 를 누르세요.", "글자 찾기 → 읽기 → 번역 → 지우기 → 번역문 쓰기를 한 번에 합니다.", "PROCESS ALL 은 모든 쪽을 고른 채로 시작합니다."],
-        zh: ["点击 PROCESS 开始翻译", "点击右上角橙色的 PROCESS 按钮，选择页面后点击 Start。", "一次完成：查找文字 → 识别 → 翻译 → 去字 → 写入译文。", "PROCESS ALL 会默认选中所有页面。"],
-        ja: ["PROCESS を押すと翻訳が始まります", "右上のオレンジ色の PROCESS ボタンを押し、ページを選んで Start を押します。", "文字の検出 → 読み取り → 翻訳 → 文字消し → 訳文の書き込みを一度に行います。", "PROCESS ALL はすべてのページを選んだ状態で始まります。"],
+        en: ["Press PROCESS to translate", "Click the orange PROCESS button at the top right, choose the pages and press Start.", "It finds the text, reads it, translates it, erases the original and writes the translation in one go.", "Send GPT sends the chosen pages whole to GPT (Codex) and shows the translated picture it returns."],
+        ko: ["PROCESS 를 누르면 번역이 시작됩니다", "오른쪽 위 주황색 PROCESS 버튼을 누르고, 쪽을 고른 뒤 Start 를 누르세요.", "글자 찾기 → 읽기 → 번역 → 지우기 → 번역문 쓰기를 한 번에 합니다.", "Send GPT 는 고른 쪽을 통째로 GPT(Codex)에 보내 번역된 그림을 받습니다."],
+        zh: ["点击 PROCESS 开始翻译", "点击右上角橙色的 PROCESS 按钮，选择页面后点击 Start。", "一次完成：查找文字 → 识别 → 翻译 → 去字 → 写入译文。", "Send GPT 会把所选页面整页发送给 GPT（Codex），并显示返回的翻译图片。"],
+        ja: ["PROCESS を押すと翻訳が始まります", "右上のオレンジ色の PROCESS ボタンを押し、ページを選んで Start を押します。", "文字の検出 → 読み取り → 翻訳 → 文字消し → 訳文の書き込みを一度に行います。", "Send GPT は選んだページを丸ごと GPT（Codex）に送り、翻訳された画像を受け取ります。"],
       },
       {
         img: "start2.webp",

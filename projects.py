@@ -95,6 +95,7 @@ def detail(meta):
         "contents": meta.get("contents", {}),
         "erased": {f: f"{base}/file/erased/{f}.png" for f in meta.get("erased", [])},
         "censor": {f: f"{base}/file/censor/{f}.png" for f in meta.get("censor", [])},   # 검열 붓으로 가린 자리 (12-03)
+        "gpt": {f: f"{base}/file/gpt/{f}.png" for f in meta.get("gpt", [])},   # Send GPT 로 받은 번역된 쪽 그림 (12-04)
     }
 
 
@@ -247,8 +248,14 @@ def delete_erased(name: str, file: str):
 
 
 #검열 붓 (12-03): 쪽마다 가린 자리 PNG (검은 칸 = 가림, 투명 = 그대로). 에이전트·Codex 에 그림을 보낼 때 이 자리를 칠해서 보내고 받은 그림에는 원본을 다시 붙인다
-@router.put("/{name}/censor/{file}")
-async def put_censor(name: str, file: str, request: Request):
+#  gpt (12-04): Send GPT 로 받은 번역된 쪽 그림. 지운 그림이 없는 쪽의 Translated 보기·EXPORT 에 쓴다. 같은 길로 저장·삭제한다 (kind = 폴더 이름 = project.json 목록 이름)
+LAYERS = ("censor", "gpt")
+
+
+@router.put("/{name}/{kind}/{file}")
+async def put_layer(name: str, kind: str, file: str, request: Request):
+    if kind not in LAYERS:
+        raise HTTPException(404, "unknown kind")
     d = project_dir(name)
     data = await request.body()
     if not data[1:4] == b"PNG":
@@ -257,27 +264,29 @@ async def put_censor(name: str, file: str, request: Request):
         meta = load_meta(d)
         if not any(p["file"] == file for p in meta["pages"]):
             raise HTTPException(404, "page not in project")
-        os.makedirs(os.path.join(d, "censor"), exist_ok=True)
-        path = os.path.join(d, "censor", file + ".png")
+        os.makedirs(os.path.join(d, kind), exist_ok=True)
+        path = os.path.join(d, kind, file + ".png")
         with open(path + ".tmp", "wb") as f:
             f.write(data)
         os.replace(path + ".tmp", path)
-        if file not in meta.setdefault("censor", []):
-            meta["censor"].append(file)
+        if file not in meta.setdefault(kind, []):
+            meta[kind].append(file)
         save_meta(d, meta)
-    return {"url": f"/projects/{meta['name']}/file/censor/{file}.png"}
+    return {"url": f"/projects/{meta['name']}/file/{kind}/{file}.png"}
 
 
-@router.delete("/{name}/censor/{file}")
-def delete_censor(name: str, file: str):
+@router.delete("/{name}/{kind}/{file}")
+def delete_layer(name: str, kind: str, file: str):
+    if kind not in LAYERS:
+        raise HTTPException(404, "unknown kind")
     d = project_dir(name)
     with project_lock(name):
         meta = load_meta(d)
-        path = os.path.join(d, "censor", file + ".png")
+        path = os.path.join(d, kind, file + ".png")
         if os.path.isfile(path):
             os.remove(path)
-        if file in meta.get("censor", []):
-            meta["censor"].remove(file)
+        if file in meta.get(kind, []):
+            meta[kind].remove(file)
         save_meta(d, meta)
     return {"ok": True}
 
@@ -295,7 +304,7 @@ def censor_of(d, file):
 
 @router.get("/{name}/file/{kind}/{file}")
 def get_file(name: str, kind: str, file: str):
-    if kind not in ("pages", "erased", "censor") or "/" in file or "\\" in file or ".." in file:
+    if kind not in ("pages", "erased") + LAYERS or "/" in file or "\\" in file or ".." in file:
         raise HTTPException(400, "bad path")
     path = os.path.join(project_dir(name), kind, file)
     if not os.path.isfile(path):

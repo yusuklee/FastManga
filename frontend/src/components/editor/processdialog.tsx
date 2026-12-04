@@ -3,12 +3,13 @@ import { Button } from "@/components/ui/button";
 
 export type DetectWhat = { text: boolean; sfx: boolean };
 
-//PROCESS·PROCESS ALL 을 누르면 뜨는 창: 처리할 페이지와 번역할 항목을 체크로 고른다
+//PROCESS 를 누르면 뜨는 창: 처리할 페이지와 번역할 항목을 체크로 고른다. gpt = Send GPT 창 (12-04, 쪽만 고른다)
 export function ProcessDialog({
   open,
   pages,
   initialPages,
   what,
+  gpt,
   onCancel,
   onStart,
 }: {
@@ -16,6 +17,7 @@ export function ProcessDialog({
   pages: string[];
   initialPages: string[];
   what: DetectWhat;
+  gpt?: boolean;
   onCancel: () => void;
   onStart: (pages: string[], what: DetectWhat) => void;
 }) {
@@ -35,12 +37,12 @@ export function ProcessDialog({
       return next;
     });
   const selected = pages.filter((p) => checked.has(p));
-  const canStart = selected.length > 0 && (items.text || items.sfx);
+  const canStart = selected.length > 0 && (gpt || items.text || items.sfx);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60" onClick={onCancel}>
       <div className="w-[640px] max-w-[92vw] rounded-lg border border-neutral-700 bg-neutral-900 p-5 text-neutral-100 shadow-xl" onClick={(e) => e.stopPropagation()}>
-        <h2 className="text-sm font-semibold">Process</h2>
+        <h2 className="text-sm font-semibold">{gpt ? "Send GPT" : "Process"}</h2>
 
         <div className="mt-4 flex items-center justify-between">
           <p className="text-xs font-medium text-neutral-400">Pages ({selected.length}/{pages.length})</p>
@@ -61,6 +63,7 @@ export function ProcessDialog({
           ))}
         </div>
 
+        {!gpt && <>
         <p className="mt-4 text-xs font-medium text-neutral-400">Translate</p>
         <div className="mt-1 flex gap-4">
           <label className="flex items-center gap-2 text-sm">
@@ -72,6 +75,7 @@ export function ProcessDialog({
             Sound effects
           </label>
         </div>
+        </>}
 
         <div className="mt-5 flex justify-end gap-2">
           <Button variant="outline" size="sm" className="border-neutral-600 bg-transparent text-neutral-100 hover:bg-neutral-800 hover:text-neutral-100" onClick={onCancel}>Cancel</Button>

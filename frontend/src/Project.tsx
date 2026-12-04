@@ -273,6 +273,7 @@ export function Project({
   //PROCESS 창에서 고른 번역 항목 (DETECT 가 찾을 종류). 기본은 Text 만
   const detectWhat = useRef<DetectWhat>({ text: true, sfx: false });
   const [processDialog, setProcessDialog] = useState<string[] | null>(null); //열려 있으면 처음 체크할 페이지들
+  const [gptDialog, setGptDialog] = useState<string[] | null>(null);   //Send GPT 창 (12-04, PROCESS ALL 자리). 처음엔 지금 쪽만 체크
   const scrollRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);   //그림 칸 전체 (스크롤되는 곳 + 그 위에 떠 있는 보기 조절 버튼). 전체 화면은 이것을 띄운다
   const toggleFullscreen = () => {
@@ -372,6 +373,12 @@ export function Project({
     for (const p of project.pages) if (project.censor?.[p.file]) out[`${API}${p.url}`] = `${API}${project.censor[p.file]}?t=${Date.now()}`;
     return out;
   });
+  //Send GPT (12-04): 쪽 그림을 통째로 GPT(Codex 그림 모델)에 보내 받은 번역된 그림. 지운 그림이 없는 쪽은 Translated 보기·EXPORT 에 이 그림을 그대로 쓴다
+  const [gptImgs, setGptImgs] = useState<{ [page: string]: string }>(() => {
+    const out: Record<string, string> = {};
+    for (const p of project.pages) if (project.gpt?.[p.file]) out[`${API}${p.url}`] = `${API}${project.gpt[p.file]}?t=${Date.now()}`;
+    return out;
+  });
 
   //자동 저장 (코하루처럼): 상자·번역이 바뀌면 0.8초 뒤 project.json 에 씀. 첫 렌더는 건너뜀
   const agentBusy = useRef(false);
@@ -423,6 +430,11 @@ export function Project({
         const e = d.erased[fileOf[u]];
         if (e) next[u] = `${API}${e}?t=${Date.now()}`; else delete next[u];
       }
+      return next;
+    });
+    if (pictures.length) setGptImgs((prev) => {   //CHAT 의 reset_page 가 GPT 그림도 버린다 (12-04)
+      const next = { ...prev };
+      for (const u of pictures.map((p) => pages[p - 1]).filter(Boolean)) { const g = d.gpt?.[fileOf[u]]; if (g) next[u] = `${API}${g}?t=${Date.now()}`; else delete next[u]; }
       return next;
     });
   };
@@ -861,7 +873,50 @@ const setErased = (page: string, image: string) => {
       return next;
     });
     deleteErased(page);
+    dropGpt(page);
     setProgress("This page is back to the original image");
+  };
+  const gptUrl = (page: string) => fileOf[page] && `${API}/projects/${encodeURIComponent(name)}/gpt/${encodeURIComponent(fileOf[page])}`;
+  const dropGpt = (page: string) => {
+    if (!gptImgs[page]) return;
+    setGptImgs((prev) => { const next = { ...prev }; delete next[page]; return next; });
+    const at = gptUrl(page);
+    if (at) void fetch(at, { method: "DELETE" }).catch(() => {});
+  };
+  //Send GPT (12-04): 고른 쪽을 통째로 GPT 에 보내 번역된 그림을 받는다. 그 쪽의 상자·지운 그림은 비운다 (결과는 Translated 보기, Erased 는 없음)
+  //요청은 6개 이하로 나눠 보낸다 (화면은 같은 서버에 동시에 6개까지만 보낸다). 백엔드가 쪽들을 동시에 32개까지 돌린다
+  const sendGpt = async (picked: string[]) => {
+    for (const page of picked) {
+      setPageContents((prev) => ({ ...prev, [page]: [] }));
+      if (inpaintedImgs[page]) {
+        setInpaintedImgs((prev) => { if (prev[page]?.startsWith("blob:")) URL.revokeObjectURL(prev[page]); const next = { ...prev }; delete next[page]; return next; });
+        deleteErased(page);
+      }
+    }
+    let done = 0, bad = 0, why = "";
+    setProgress(`Translating ${picked.length} pages with GPT...`);
+    const groups = splitJobs(picked.map((p) => [p, [p]] as [string, string[]])).map((g) => g.map(([p]) => p));
+    await Promise.all(groups.map(async (group) => {
+      const form = new FormData();
+      form.append("codex", JSON.stringify({ host: settings.codexHost.model, effort: settings.codexHost.effort, image: settings.renderCodex.image, quality: settings.renderCodex.quality }));
+      form.append("target", settings.target);
+      for (const [k, page] of group.entries()) {
+        form.append("file", await (await fetch(page)).blob(), "image.png");
+        if (censorImgs[page]) form.append("censor", await (await fetch(censorImgs[page])).blob(), `${k}.png`);
+      }
+      const got: { png?: string; error?: string }[] = await fetch(`${API}/codex_page`, { method: "POST", body: form }).then(okJson).catch((e) => group.map(() => ({ error: (e as Error).message })));
+      await Promise.all(group.map(async (page, k) => {
+        const g = got[k];
+        if (!g?.png) { bad++; why = why || g?.error || "no picture"; return; }
+        const blob = await (await fetch(`data:image/png;base64,${g.png}`)).blob();
+        setGptImgs((prev) => ({ ...prev, [page]: URL.createObjectURL(blob) }));
+        const at = gptUrl(page);
+        if (at) await fetch(at, { method: "PUT", body: blob, headers: { "Content-Type": "image/png" } }).catch(() => {});
+        setProgress(`Translating with GPT ${++done}/${picked.length}...`);
+      }));
+    }));
+    setView("rendered");
+    setProgress(bad ? `GPT: ${done} done · ${bad} failed · ${why}` : `GPT translated ${done} pages`);
   };
   //Delete 로 상자를 다 빼면 (12-03): 그 쪽의 지운 그림을 버리고 원본으로 (Erased 보기로 못 간다). 붓으로만 지운 쪽처럼 Delete 없이 상자가 없는 쪽은 그대로
   const deletedOn = useRef(new Set<string>());
@@ -1088,7 +1143,8 @@ const setErased = (page: string, image: string) => {
   //화면에 그려진 번역 글자의 자리 (상자 id 별). 대사·효과음 모두 캔버스가 그리며 알려준다
   const [frames, setFrames] = useState<Map<number, Frame>>(new Map());
   const hasInpainted = !!curInpainted;
-  const hasRendered = !!curContents?.some((c) => c.translated);
+  const curGpt = selectedPage && !curInpainted ? gptImgs[selectedPage] : undefined;   //Send GPT 그림: 지운 그림이 없는 쪽만 (PROCESS·Erase 로 지운 그림이 생기면 원래 방식으로)
+  const hasRendered = !!curGpt || !!curContents?.some((c) => c.translated);
   const shownView: View = view === "rendered" && hasRendered ? "rendered" : view !== "original" && hasInpainted ? "inpainted" : "original";
 
   useEffect(() => {
@@ -1097,8 +1153,9 @@ const setErased = (page: string, image: string) => {
     let stale = false;
     (async () => {
       await ensureFont(font);
-      const image = await loadImage(shownView === "original" ? selectedPage : curInpainted ?? selectedPage);
-      const W = image.naturalWidth, H = image.naturalHeight, cs = withSfxFont(curContents ?? [], W);
+      const gpt = shownView === "rendered" && curGpt;   //GPT 그림은 그대로 보인다 (상자 글자를 얹지 않음)
+      const image = await loadImage(gpt || (shownView === "original" ? selectedPage : curInpainted ?? selectedPage));
+      const W = image.naturalWidth, H = image.naturalHeight, cs = gpt ? [] : withSfxFont(curContents ?? [], W);
       await ensureBoxFonts(cs);
       await loadMasks(cs);
       if (stale) return;
@@ -1109,7 +1166,7 @@ const setErased = (page: string, image: string) => {
     return () => {
       stale = true;
     };
-  }, [selectedPage, curInpainted, curContents, font, shownView, upper, sfxFont.family, settings.renderFont, langSet, fontSets]);
+  }, [selectedPage, curInpainted, curGpt, curContents, font, shownView, upper, sfxFont.family, settings.renderFont, langSet, fontSets]);
 
   //번호는 프로젝트 안 순서(0001_...) 그대로. 폴더 선택 미지원 브라우저면 zip 다운로드
   //EXPORT 는 항상 전체 페이지 (선택과 무관)
@@ -1126,8 +1183,9 @@ const setErased = (page: string, image: string) => {
     const files: ExportFile[] = [];
     let done = 0;
     await parallel(targets, 4, async (page) => {   //4장씩 동시에 (코하루와 같음)
-      const i = pages.indexOf(page), base = inpaintedImgs[page] ?? page;
-      const image = await loadImage(base), W = image.naturalWidth, H = image.naturalHeight, cs = withSfxFont(measured[page], W);
+      const gpt = !inpaintedImgs[page] && gptImgs[page];   //Send GPT 쪽은 받은 그림 그대로 (12-04)
+      const i = pages.indexOf(page), base = gpt || (inpaintedImgs[page] ?? page);
+      const image = await loadImage(base), W = image.naturalWidth, H = image.naturalHeight, cs = gpt ? [] : withSfxFont(measured[page], W);
       await ensureBoxFonts(cs);
       const file = { name: pageFileName(i, names?.[i]), blob: await renderToPng(base, shout(nonSfx(cs)), font, cs, (ctx) => drawSfx(ctx, cs, W, H, sfxOpts)) };
       if (folder) await saveToFolderDesktop(folder, file);
@@ -1564,7 +1622,7 @@ const setErased = (page: string, image: string) => {
   };
   const keyRef = useRef(keyActions);
   keyRef.current = keyActions;
-  const keysOff = settingsOpen || processDialog !== null;
+  const keysOff = settingsOpen || processDialog !== null || gptDialog !== null;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName;
@@ -1608,7 +1666,7 @@ const setErased = (page: string, image: string) => {
             onRun={() => run(run_action)}
             suffix={targetPages.length > 1 ? ` (${targetPages.length})` : ""}
           />
-          <Button variant="secondary" size="sm" onClick={() => setProcessDialog(pages)}>PROCESS ALL</Button>
+          <Button variant="secondary" size="sm" data-send-gpt onClick={() => setGptDialog(selectedPage ? [selectedPage] : [])}>Send GPT</Button>
           <Button variant="outline" size="sm" onClick={() => run(handle_export)}>EXPORT</Button>
           <HelpButton ui={settings.ui} t={translator(settings.ui)} onGuide={setGuide} onShortcuts={() => setKeysHelp(true)} />
         </div>
@@ -2014,6 +2072,15 @@ const setErased = (page: string, image: string) => {
       {guide && <Guide id={guide} ui={settings.ui} onClose={closeGuide} />}
       {keysHelp && <ShortcutHelp keys={settings.keys} ui={settings.ui} t={translator(settings.ui)} onClose={() => setKeysHelp(false)} />}
 
+      <ProcessDialog
+        open={gptDialog !== null}
+        gpt
+        pages={pages}
+        initialPages={gptDialog ?? []}
+        what={detectWhat.current}
+        onCancel={() => setGptDialog(null)}
+        onStart={(picked) => { setGptDialog(null); run(() => sendGpt(picked)); }}
+      />
       <ProcessDialog
         open={processDialog !== null}
         pages={pages}
