@@ -48,6 +48,8 @@ Type: filesandordirs; Name: "{app}\__pycache__"
 Type: filesandordirs; Name: "{app}\Process\__pycache__"
 Type: filesandordirs; Name: "{app}\fonts\__pycache__"
 Type: files; Name: "{app}\.env"
+Type: files; Name: "{app}\.env.bak"
+Type: files; Name: "{app}\settings.json"
 
 [Code]
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
