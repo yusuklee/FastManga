@@ -4,6 +4,7 @@
 
 <p align="center">
 <a href="https://github.com/yusuklee/FastManga/releases/latest/download/Install-FastManga.exe"><img alt="Download" src="https://img.shields.io/github/v/release/yusuklee/FastManga?style=for-the-badge&label=Download&color=f2760a"></a>
+<a href="MANUAL_zh-CN.md"><img alt="Manual" src="https://img.shields.io/badge/Manual-1f6feb?style=for-the-badge"></a>
 </p>
 
 <p align="center">
@@ -22,12 +23,11 @@
 <a href="#安装">安装</a> •
 <a href="#示例">示例</a> •
 <a href="#界面">界面</a> •
-<a href="#工作流程">工作流程</a> •
-<a href="MANUAL_zh-CN.md">使用说明</a>
+<a href="#工作流程">工作流程</a>
 </p>
 
 <p align="center">
-<img src="../demo/hero_ko.gif" width="760" alt="FastManga 翻译前后：日语原图，韩语译图">
+<img src="../demo/hero_en.gif" width="760" alt="FastManga 翻译前后：日语原图，英语译图">
 </p>
 
 文字检测、文字识别（OCR）和去字都在你电脑的显卡上本地运行。翻译使用你自己的 API 密钥，可选 Gemini、Claude、ChatGPT 或本地模型，或使用 Claude Code / Codex 订阅。
@@ -62,13 +62,13 @@
 
 ## 示例
 
-日语 → 韩语，使用 FastManga 翻译。
+日语 → 英语，使用 FastManga 翻译。
 
 <table>
 <tr><th>原图</th><th>翻译后</th></tr>
-<tr><td><img src="../demo/bluearchive_original.webp" alt="Blue Archive original"></td><td><img src="../demo/bluearchive_translated.png" alt="Blue Archive translated"></td></tr>
-<tr><td><img src="../demo/mha_original.png" alt="My Hero Academia original"></td><td><img src="../demo/mha_translated.png" alt="My Hero Academia translated"></td></tr>
-<tr><td><img src="../demo/spyfamily_original.png" alt="SPY×FAMILY original"></td><td><img src="../demo/spyfamily_translated.png" alt="SPY×FAMILY translated"></td></tr>
+<tr><td><img src="../demo/bluearchive_original.webp" alt="Blue Archive original"></td><td><img src="../demo/bluearchive_translated_en.png" alt="Blue Archive translated"></td></tr>
+<tr><td><img src="../demo/mha_original.png" alt="My Hero Academia original"></td><td><img src="../demo/mha_translated_en.png" alt="My Hero Academia translated"></td></tr>
+<tr><td><img src="../demo/spyfamily_original.png" alt="SPY×FAMILY original"></td><td><img src="../demo/spyfamily_translated_en.png" alt="SPY×FAMILY translated"></td></tr>
 </table>
 
 ## 界面

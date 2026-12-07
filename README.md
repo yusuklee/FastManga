@@ -4,6 +4,7 @@
 
 <p align="center">
 <a href="https://github.com/yusuklee/FastManga/releases/latest/download/Install-FastManga.exe"><img alt="Download" src="https://img.shields.io/github/v/release/yusuklee/FastManga?style=for-the-badge&label=Download&color=f2760a"></a>
+<a href="MANUAL.md"><img alt="Manual" src="https://img.shields.io/badge/Manual-1f6feb?style=for-the-badge"></a>
 </p>
 
 <p align="center">
@@ -22,8 +23,7 @@ English | <a href="docs/README_ko.md">한국어</a> | <a href="docs/README_zh-CN
 <a href="#install">Install</a> •
 <a href="#examples">Examples</a> •
 <a href="#screenshots">Screenshots</a> •
-<a href="#how-it-works">How it works</a> •
-<a href="MANUAL.md">Manual</a>
+<a href="#how-it-works">How it works</a>
 </p>
 
 <p align="center">

@@ -4,6 +4,7 @@
 
 <p align="center">
 <a href="https://github.com/yusuklee/FastManga/releases/latest/download/Install-FastManga.exe"><img alt="Download" src="https://img.shields.io/github/v/release/yusuklee/FastManga?style=for-the-badge&label=Download&color=f2760a"></a>
+<a href="MANUAL_ko.md"><img alt="Manual" src="https://img.shields.io/badge/Manual-1f6feb?style=for-the-badge"></a>
 </p>
 
 <p align="center">
@@ -22,8 +23,7 @@
 <a href="#설치">설치</a> •
 <a href="#예시">예시</a> •
 <a href="#화면">화면</a> •
-<a href="#동작-방식">동작 방식</a> •
-<a href="MANUAL_ko.md">사용 설명서</a>
+<a href="#동작-방식">동작 방식</a>
 </p>
 
 <p align="center">

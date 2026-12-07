@@ -4,6 +4,7 @@
 
 <p align="center">
 <a href="https://github.com/yusuklee/FastManga/releases/latest/download/Install-FastManga.exe"><img alt="Download" src="https://img.shields.io/github/v/release/yusuklee/FastManga?style=for-the-badge&label=Download&color=f2760a"></a>
+<a href="MANUAL_ja.md"><img alt="Manual" src="https://img.shields.io/badge/Manual-1f6feb?style=for-the-badge"></a>
 </p>
 
 <p align="center">
@@ -22,12 +23,11 @@
 <a href="#インストール">インストール</a> •
 <a href="#翻訳例">翻訳例</a> •
 <a href="#画面">画面</a> •
-<a href="#仕組み">仕組み</a> •
-<a href="MANUAL_ja.md">使い方</a>
+<a href="#仕組み">仕組み</a>
 </p>
 
 <p align="center">
-<img src="../demo/hero_ko.gif" width="760" alt="FastManga で翻訳する前と後：日本語の原文、韓国語の翻訳">
+<img src="../demo/hero_en.gif" width="760" alt="FastManga で翻訳する前と後：日本語の原文、英語の翻訳">
 </p>
 
 文字の検出、読み取り（OCR）、文字消しは、お使いの PC の GPU 上でローカルに動作します。翻訳には、ご自身の API キーで Gemini、Claude、ChatGPT、またはローカルモデルを使います。Claude Code / Codex のサブスクリプションも使えます。
@@ -62,13 +62,13 @@
 
 ## 翻訳例
 
-日本語 → 韓国語。FastManga で翻訳したものです。
+日本語 → 英語。FastManga で翻訳したものです。
 
 <table>
 <tr><th>原文</th><th>翻訳後</th></tr>
-<tr><td><img src="../demo/bluearchive_original.webp" alt="Blue Archive original"></td><td><img src="../demo/bluearchive_translated.png" alt="Blue Archive translated"></td></tr>
-<tr><td><img src="../demo/mha_original.png" alt="My Hero Academia original"></td><td><img src="../demo/mha_translated.png" alt="My Hero Academia translated"></td></tr>
-<tr><td><img src="../demo/spyfamily_original.png" alt="SPY×FAMILY original"></td><td><img src="../demo/spyfamily_translated.png" alt="SPY×FAMILY translated"></td></tr>
+<tr><td><img src="../demo/bluearchive_original.webp" alt="Blue Archive original"></td><td><img src="../demo/bluearchive_translated_en.png" alt="Blue Archive translated"></td></tr>
+<tr><td><img src="../demo/mha_original.png" alt="My Hero Academia original"></td><td><img src="../demo/mha_translated_en.png" alt="My Hero Academia translated"></td></tr>
+<tr><td><img src="../demo/spyfamily_original.png" alt="SPY×FAMILY original"></td><td><img src="../demo/spyfamily_translated_en.png" alt="SPY×FAMILY translated"></td></tr>
 </table>
 
 ## 画面
