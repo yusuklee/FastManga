@@ -50,7 +50,7 @@
 ## 설치
 
 1. [Install-FastManga.exe 를 내려받아](https://github.com/yusuklee/FastManga/releases/latest/download/Install-FastManga.exe) 실행합니다.
-2. 처음 켜면 CUDA용 PyTorch(약 3GB, 한 번만, 같은 릴리스에서)를 내려받고 진행 상황을 보여 줍니다. **PROCESS**를 처음 누를 때 탐지·OCR 모델(약 0.8GB)을 내려받습니다.
+2. 처음 켜면 CUDA용 PyTorch(약 3GB)를 같은 릴리스에서 한 번만 내려받고, 진행 상황을 보여 줍니다. **PROCESS**를 처음 누를 때 탐지·OCR 모델(약 0.8GB)을 내려받습니다.
 3. **Settings**를 열고 API 키를 붙여 넣습니다([Gemini](https://aistudio.google.com/apikey), [Claude](https://platform.claude.com/settings/keys) 또는 OpenAI). 또는 거기서 Claude Code / Codex 에 로그인합니다.
 
 > [!NOTE]
