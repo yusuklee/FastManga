@@ -45,7 +45,8 @@
 #   }
 
 
-import io, os
+import io, os, base64
+import numpy as np
 from PIL import Image
 from projects import load_meta, project_dir, censor_of
 
@@ -80,7 +81,7 @@ def get_page(name, page):
              "word": c.get("word", ""),  # 원문
              "translated": c.get("translated", ""),  # 번역문
              "sfx": bool(c.get("sfx")),  # 효과음인지
-             "mask": "auto" if c.get("mask") else "none",  # 글자 마스크: OCR 때 SAM 2.1·CTD 가 만듦 / 없음 (12-03)
+             "mask": "painted" if c.get("mask") and c.get("wand") else "auto" if c.get("mask") else "none",  # 글자 마스크: 에이전트가 칠함(paint_mask) / OCR 때 RF-DETR 가 만듦 / 없음 (12-09)
              **({"group": c["group"], "order": c.get("order")} if c.get("group") is not None else {}),  # 이은 상자: 묶음 번호 · 묶음 안 순서 (12-03)
              **({"rotate": c["pos_rot"]} if c.get("pos_rot") else {})}  # 돌린 상자: pos 를 그 가운데를 축으로 시계 방향으로 돌린 각도 (12-03)
             for c in boxes]
@@ -205,11 +206,13 @@ def read_boxes(name, page, ids=None, ocr="hayai"):
     meta = load_meta(d)
     file = _file(meta, page)
     boxes = meta.get("contents", {}).get(file, [])
-    targets = _pick(boxes, ids) if ids else [c for c in boxes if not c.get("mask")]
+    targets = _pick(boxes, ids) if ids else [c for c in boxes if not c.get("mask") or c.get("unread")]
     if not targets:
         return []
     #Agent detect 상자(agent)는 원문을 같이 보낸다 → 글자는 안 읽고 그 원문을 쓰며 마스크·색·크기만 잰다 (화면의 read_ocr 과 같다, 12-03)
-    send = [{**{k: c[k] for k in OCR_KEYS if k in c}, **({"agent": True, "word": c["word"]} if c.get("agent") else {})} for c in targets]
+    #에이전트가 칠한 마스크(wand)도 같이 보낸다 → 그 마스크를 그대로 쓴다 (12-09)
+    send = [{**{k: c[k] for k in OCR_KEYS if k in c}, **({"agent": True, "word": c["word"]} if c.get("agent") else {}),
+             **({"wand": True, "mask": c["mask"], "mask_area": c["mask_area"], **({"mask_kind": "text"} if c.get("mask_kind") == "text" else {})} if c.get("wand") and c.get("mask") else {})} for c in targets]
     res = detect_ocr.ocr_boxes(Image.open(os.path.join(d, "pages", file)), send, ocr)
     got = {r["id"]: r for r in res}
     want = {c["id"] for c in targets}
@@ -227,7 +230,9 @@ def read_boxes(name, page, ids=None, ocr="hayai"):
                 out.append({**r, **keep})
         meta.setdefault("contents", {})[file] = out
         save_meta(d, meta)
-    return [{"id": r["id"], "word": r.get("word", "")} for r in res]
+    #mask = "none": 사용자·CHAT 이 넣은 상자인데 RF-DETR 후보(0.1 이상)가 없어 글자 마스크를 못 만든 것 (상자 전체를 지우게 된다) → 에이전트가 그 상자만 칠한다 (12-09)
+    bare = {c["id"] for c in targets if c.get("sfx")} - {r["id"] for r in res if r.get("letter")}
+    return [{"id": r["id"], "word": r.get("word", ""), **({"mask": "none"} if r["id"] in bare else {})} for r in res]
 
 
 #번역문을 넣는다. translations = {상자 번호: 번역문}. 돌려주는 것: 바꾼 상자 수
@@ -365,16 +370,166 @@ def set_words(name, page, words):
         texts = {int(k): v for k, v in words.items()}
         for c in _pick(boxes, list(texts)):
             c["word"] = texts[c["id"]]
-            if not c.get("mask"):
-                c["agent"] = True   # 안 읽은 상자에 에이전트가 원문을 넣었다 (Agent detect, 12-02) → PROCESS 가 OCR 하지 않고 상자 전체를 지운다
+            if not c.get("mask") or c.get("unread"):   # 안 읽은 상자 (마스크가 없거나, 에이전트가 마스크만 칠해 둔 상자)
+                c["agent"] = True   # 안 읽은 상자에 에이전트가 원문을 넣었다 (Agent detect, 12-02) → PROCESS 가 OCR 하지 않는다
                 c["hold"] = True    # 원문·번역만 채우고 그리지는 않는다. PROCESS 나 Render 를 누르면 화면이 뗀다
-                #글자 크기 (사용자가 정한 셈): 긴 변 ÷ 글자 수 의 80%. 그것이 짧은 변보다 크면 짧은 변 그대로. 예) 300×100 에 5글자 → 60 의 80% = 48px
-                n = max(1, sum(not ch.isspace() for ch in c["word"]))
-                w, h = c["pos"][2] - c["pos"][0], c["pos"][3] - c["pos"][1]
-                one = max(w, h) / n
-                c["font_size"] = round(0.8 * one if one < min(w, h) else min(w, h))
+                _size(c)
         save_meta(d, meta)
     return len(texts)
+
+
+#──────────────────────────────── 글자 마스크 칠하기 (12-09) ────────────────────────────────
+#에이전트가 붓으로 칠한다 (12-09 사용자 결정. 점을 찍어 같은 색을 고르는 방식은 에이전트가 몇 픽셀씩 빗나가 글자를 못 맞혀서 뺐다):
+#  paint_mask = 선을 따라 굵기만큼 칠해 그 상자의 마스크에 더한다, erase_mask = 같은 모양으로 뺀다, clear_mask = 모두 걷어 낸다. 상자로 자르지 않는다
+
+
+#상자의 마스크를 쪽 크기로
+def _mask_of(c, W, H):
+    m = np.zeros((H, W), bool)
+    if c.get("mask") and c.get("mask_area"):
+        x0, y0 = int(c["mask_area"][0]), int(c["mask_area"][1])
+        k = np.array(Image.open(io.BytesIO(base64.b64decode(c["mask"]))).convert("L")) > 127
+        if k.all():   # 상자 전체를 칠한 마스크 (RF-DETR 후보가 없던 상자) = 글자 마스크가 없는 것. 칠하면 칠한 것만 남는다
+            return m
+        k = k[:H - y0, :W - x0]
+        m[y0:y0 + k.shape[0], x0:x0 + k.shape[1]] = k
+    return m
+
+
+#글자 크기 (12-09 사용자 결정. 사용자·CHAT 이 넣은 상자 = 효과음 모양): 글자 모양 마스크가 있으면 마스크로(효과음 방식 = 마스크를 감싸는 직사각형 ÷ 글자 수),
+#없으면 상자와 글자 수로 = 긴 변 ÷ 글자 수 의 80%, 그것이 짧은 변보다 크면 짧은 변. 예) 300×100 에 5글자 → 60 의 80% = 48px. 글자가 없으면 안 잰다
+def _size(c):
+    n = sum(not ch.isspace() for ch in c.get("word") or "")
+    if n and c.get("sfx"):
+        size = 0
+        if c.get("wand") and c.get("mask"):
+            from Process.sfx_style import letter_size
+            size = letter_size(np.array(Image.open(io.BytesIO(base64.b64decode(c["mask"]))).convert("L")) > 127, c["word"])
+        if not size:
+            w, h = c["pos"][2] - c["pos"][0], c["pos"][3] - c["pos"][1]
+            one = max(w, h) / n
+            size = round(0.8 * one if one < min(w, h) else min(w, h))
+        c["font_size"] = size
+    _grow(c)
+
+
+#지울 때 넓힐 반경: 글자 크기의 20%(효과음) · 40%(대사) (detect_ocr.GROW 와 같게). 글자 크기를 아직 모르면 안 적는다
+def _grow(c):
+    if c.get("wand") and c.get("mask") and c.get("font_size"):
+        c["grow"] = max(1, int(c["font_size"] * (0.40 if c.get("mask_kind") == "text" or not c.get("sfx") else 0.20) + 0.5))   # 대사 후보의 마스크는 40%, 효과음 후보 · 붓으로 칠한 것은 20%
+
+
+#쪽 크기 마스크를 상자에 적는다. 비면 마스크를 뺀다 (안 읽은 상자로 돌아간다)
+#unread = 아직 안 읽은 상자에 마스크만 칠해 둔 것: 화면의 PROCESS · Render 와 read_boxes 가 마스크 없는 상자처럼 읽는다 (읽으면 이 표시는 사라진다)
+def _set_mask(c, m):
+    fresh = not c.get("mask") or c.get("unread")
+    if not m.any():
+        for k in ("mask", "mask_area", "letter", "grow", "wand", "unread", "mask_kind"):
+            c.pop(k, None)
+        _size(c)   # 마스크가 없어졌다 → 상자와 글자 수로
+        return
+    ys, xs = np.nonzero(m)
+    x0, y0, x1, y1 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
+    buf = io.BytesIO()
+    Image.fromarray(m[y0:y1, x0:x1].astype(np.uint8) * 255).save(buf, format="PNG")
+    c["mask_area"], c["mask"], c["wand"] = [x0, y0, x1, y1], base64.b64encode(buf.getvalue()).decode(), True
+    if c.get("sfx"):
+        c["letter"] = True   # 글자 모양 그대로인 마스크 → 효과음 색·회전·크기를 이 마스크로 잰다
+    if fresh:
+        c["unread"] = True
+    _size(c)   # 마스크가 생겼다(바뀌었다) → 마스크로
+
+
+def _wand_box(name, page, box_id):
+    d = project_dir(name)
+    meta = load_meta(d)
+    file = _file(meta, page)
+    return d, meta, file, _pick(meta.get("contents", {}).get(file, []), [box_id])[0]
+
+
+#붓 자국: lines = [[[x, y], [x, y], ...], ...] (원본 픽셀, 선 하나 = 점들을 차례로 이은 것, 점 하나면 동그란 점), width = 붓 굵기(원본 픽셀)
+def _strokes(W, H, lines, width):
+    import cv2
+    t = max(1, int(round(width)))
+    m = np.zeros((H, W), np.uint8)
+    for line in lines:
+        pts = [(int(round(p[0])), int(round(p[1]))) for p in line]
+        if not pts:
+            raise ValueError("a line needs at least one point")
+        cv2.circle(m, pts[0], t // 2, 1, -1)
+        for a, b in zip(pts, pts[1:]):
+            cv2.line(m, a, b, 1, t)
+    return m > 0
+
+
+#붓으로 칠하거나(add=True) 지운다. 돌려주는 것: 마스크 픽셀 수와 이번에 바뀐 픽셀 수
+def _brush(name, page, box_id, lines, width, add):
+    if not width > 0:
+        raise ValueError("width must be above 0")
+    with project_lock(name):
+        d, meta, file, c = _wand_box(name, page, box_id)
+        W, H = Image.open(os.path.join(d, "pages", file)).size
+        m = _mask_of(c, W, H)
+        k = _strokes(W, H, lines, width)
+        changed = int((k & ~m).sum() if add else (k & m).sum())
+        m = m | k if add else m & ~k
+        _set_mask(c, m)
+        save_meta(d, meta)
+    return {"mask_pixels": int(m.sum()), "added" if add else "removed": changed}
+
+
+def paint_mask(name, page, box_id, lines, width):
+    return _brush(name, page, box_id, lines, width, True)
+
+
+def erase_mask(name, page, box_id, lines, width):
+    return _brush(name, page, box_id, lines, width, False)
+
+
+#Agent detect (12-09 사용자 결정): 마스크 없는 상자에 RF-DETR 0.1 후보의 마스크를 먼저 칠해 둔다 (사용자가 그린 상자를 PROCESS · Erase 할 때와 같은 셈).
+#에이전트는 그 마스크를 고치기만 한다. 후보가 없는 상자는 그대로 둔다 (에이전트가 처음부터 칠한다). 돌려주는 것: 마스크가 생긴 상자 번호들
+def auto_mask(name, page, ids):
+    detect_ocr, _ = _models()
+    from Process import rotbox
+    d = project_dir(name)
+    done = []
+    with project_lock(name):
+        meta = load_meta(d)
+        file = _file(meta, page)
+        todo = [c for c in meta.get("contents", {}).get(file, []) if c["id"] in ids and not c.get("mask")]
+        if not todo:
+            return done
+        image = Image.open(os.path.join(d, "pages", file)).convert("RGB")
+        W, H = image.size
+        cands = detect_ocr.rf_page(image)
+        for c in todo:
+            r = rotbox.rot(c)
+            pos = rotbox.bbox(c["pos"], r, W, H) if r else (max(0, int(c["pos"][0])), max(0, int(c["pos"][1])), min(W, int(c["pos"][2])), min(H, int(c["pos"][3])))
+            m, kind = detect_ocr.rf_mask(cands, c, pos)
+            if m is None:
+                continue
+            full = np.zeros((H, W), bool)
+            full[pos[1]:pos[3], pos[0]:pos[2]] = m
+            if r:   # 돌린 상자 밖의 마스크는 버린다
+                full &= rotbox.inside(c["pos"], r, H, W)
+            if full.any():
+                if kind == "text":
+                    c["mask_kind"] = "text"   # 대사 후보에서 온 마스크: 넓히기 40% (PROCESS · read_boxes 와 같게)
+                _set_mask(c, full)
+                done.append(c["id"])
+        if done:
+            save_meta(d, meta)
+    return done
+
+
+#그 상자의 마스크를 모두 걷어 낸다 (마스크 없는 상자가 된다)
+def clear_mask(name, page, box_id):
+    with project_lock(name):
+        d, meta, file, c = _wand_box(name, page, box_id)
+        W, H = Image.open(os.path.join(d, "pages", file)).size
+        _set_mask(c, np.zeros((H, W), bool))
+        save_meta(d, meta)
+    return {"mask_pixels": 0}
 
 
 #상자를 (다시) 지운다. ids 를 안 주면 읽은 상자(마스크 있는 상자) 전부. model = "lama" 또는 "flux"
@@ -402,7 +557,7 @@ def erase(name, page, ids=None, model="lama"):
         base = original
         if file in meta.get("erased", []):
             base = inpaint.restore(original, Image.open(os.path.join(d, "erased", file + ".png")), targets)
-        out = inpaint.inpaint_lama(base, targets, tile=2048 if model == "flux" else None, model=model)   # FLUX 는 상자를 안 쪼개게 조각을 크게. 마스크가 없는 상자는 상자 전체
+        out = inpaint.inpaint_lama(base, targets, tile=2048 if model == "flux" else None, model=model, original=original)   # FLUX 는 상자를 안 쪼개게 조각을 크게. 마스크가 없는 상자는 원본에서 글자 마스크를 만들고(12-09), 후보가 없으면 상자 전체
         for c in targets:
             c["wiped"] = True
         _save_erased(d, meta, file, out)

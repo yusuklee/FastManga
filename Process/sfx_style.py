@@ -1,4 +1,4 @@
-#효과음: 원본에서 재는 값(글자색·회전·늘이기·글자 크기·중복 상자)만 구한다. 그리기는 화면(frontend/src/components/editor/sfx.ts)이 한다 (11-28)
+#효과음: 원본에서 재는 값(글자색·회전·늘이기·글자 크기)만 구한다. 그리기는 화면(frontend/src/components/editor/sfx.ts)이 한다 (11-28)
 import math, threading, hashlib
 import numpy as np, cv2
 from Process.inpaint import decode
@@ -33,24 +33,23 @@ def diff_mask(jp, bg):
     return cv2.morphologyEx(d, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8)) > 0
 
 
-#효과음 색 (11-20 결정): 1. SAM 2.1 글자 마스크 → 2. 그 마스크를 감싸는 가장 작은 직사각형(cv2.minAreaRect) → 3. 직사각형을 바로 세워 그 안에서 색을 잰다
+#효과음 색 (11-20 결정): 1. 글자 마스크 → 2. 그 마스크를 감싸는 가장 작은 직사각형(cv2.minAreaRect) → 3. 직사각형을 바로 세워 그 안에서 색을 잰다
 #색을 재는 방식은 대사와 같다(detect_ocr.enclosed_colors: 갇힌 색 = 글자색, 가둔 색 = 테두리색, 가둔 벽의 두께 = 테두리 굵기). 대사는 RF-DETR 상자에서 잰다
-#page: 페이지(PIL, RGB), pos: 효과음 상자(탐지기 상자 또는 사람이 그린 상자). → (글자색, 테두리색 또는 None, 테두리 굵기 또는 None, 글자색으로 본 픽셀)
-def sfx_colors(page, pos):
-    from Process import sam_mask
+#page: 페이지(PIL, RGB), pos: 효과음 상자(탐지기 상자 또는 사람이 그린 상자). area·mask: 글자 마스크가 놓인 자리(왼쪽 위 x, y …)와 마스크 (RF-DETR). 없으면 상자에서 잰다
+#→ (글자색, 테두리색 또는 None, 테두리 굵기 또는 None, 글자색으로 본 픽셀)
+def sfx_colors(page, pos, area=None, mask=None):
     from Process.detect_ocr import enclosed_colors
     W, H = page.size
-    #1. SAM 2.1 글자 마스크
-    ar, k = sam_mask.letter_mask(page, pos)
-    ys, xs = np.nonzero(k)
-    if len(xs) < 3:   # 마스크가 비면 직사각형을 못 만든다 → 상자에서
+    ys, xs = np.nonzero(mask) if mask is not None else ((), ())
+    if len(xs) < 3:   # 마스크가 없거나 비면 직사각형을 못 만든다 → 상자에서
         return enclosed_colors(np.asarray(page), pos, np.zeros((H, W), bool))
+    ax, ay = int(area[0]), int(area[1])
     #2. 최적의 직사각형
-    (cx, cy), (w, h), a = cv2.minAreaRect(np.stack([xs + ar[0], ys + ar[1]], 1).astype(np.float32))
-    #3. 직사각형을 바로 세워 그 안에서 색 (갇힌 색 후보 점수에 쓰는 글자 마스크는 SAM 2.1 둘째 후보)
-    area, masks, _ = sam_mask.candidates(page, pos)
+    (cx, cy), (w, h), a = cv2.minAreaRect(np.stack([xs + ax, ys + ay], 1).astype(np.float32))
+    #3. 직사각형을 바로 세워 그 안에서 색 (갇힌 색 후보 점수에 쓰는 글자 마스크도 같은 마스크)
     glyphs = np.zeros((H, W), np.uint8)
-    glyphs[area[1]:area[3], area[0]:area[2]] = masks[1]
+    k = mask[:H - ay, :W - ax]
+    glyphs[ay:ay + k.shape[0], ax:ax + k.shape[1]] = k
     R = cv2.getRotationMatrix2D((cx, cy), a, 1.0)
     arr = cv2.warpAffine(np.asarray(page), R, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
     glyphs = cv2.warpAffine(glyphs, R, (W, H), flags=cv2.INTER_NEAREST) > 0
@@ -58,21 +57,21 @@ def sfx_colors(page, pos):
 
 
 #효과음 렌더용: 글자색(sfx_colors)과 글자 넓이
-def measure(page, pos):
-    color, outline, width, fill = sfx_colors(page, pos)
+def measure(page, pos, area=None, mask=None):
+    color, outline, width, fill = sfx_colors(page, pos, area, mask)
     if fill.sum() < 50:
         return None
     return dict(area=int(fill.sum()), color=[int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)])
 
 
-#같은 페이지의 같은 상자는 한 번만 잰다 (11-27). key = 페이지 그림의 md5
+#같은 페이지의 같은 상자(같은 글자 마스크)는 한 번만 잰다 (11-27). key = 페이지 그림의 md5
 _measured = {}
-def measure_once(key, page, pos):
-    k = (key, *pos)
+def measure_once(key, page, pos, area=None, mask=None):
+    k = (key, *pos, None if mask is None else (int(area[0]), int(area[1]), hashlib.md5(np.ascontiguousarray(mask).tobytes()).digest()))
     if k not in _measured:
         if len(_measured) >= 2048:
             _measured.pop(next(iter(_measured)))
-        _measured[k] = measure(page, pos)
+        _measured[k] = measure(page, pos, area, mask)
     return _measured[k]
 
 
@@ -94,7 +93,7 @@ def tilt(d):
 
 
 #글자 마스크를 감싸는 가장 작은 직사각형(cv2.minAreaRect): (가운데 x, 가운데 y, 가로, 세로, 기울기)
-#기울기 부호는 tilt 와 같다 (세로축 기준, + 면 아래가 오른쪽). 글자 하나짜리도 잴 수 있다. 깨끗한 글자 마스크(SAM 2.1)가 있을 때만 쓴다
+#기울기 부호는 tilt 와 같다 (세로축 기준, + 면 아래가 오른쪽). 글자 하나짜리도 잴 수 있다. 깨끗한 글자 마스크(RF-DETR)가 있을 때만 쓴다
 def min_rect(mask):
     ys, xs = np.nonzero(mask)
     rect = cv2.minAreaRect(np.stack([xs, ys], 1).astype(np.float32))
@@ -118,72 +117,8 @@ def letter_size(mask, word, rect=None):   # rect: 이미 구한 min_rect (있으
     return int(round(min(min(w, h), max(w, h) / n)))
 
 
-_SMALL = str.maketrans("ぁぃぅぇぉゃゅょゎ", "あいうえおやゆよわ")
-_JSTRIP = set("っッーｰ〜~…・.。、,!?！？♡♥❤☆★「」『』()（） \u3000-")
-def jnorm(t):
-    import unicodedata
-    out = []
-    for ch in unicodedata.normalize("NFD", t or ""):
-        if ch in ("\u3099", "\u309a") or ch in _JSTRIP:
-            continue
-        if "ァ" <= ch <= "ヶ":
-            ch = chr(ord(ch) - 0x60)
-        out.append(ch)
-    return "".join(out).translate(_SMALL)
-
-
-def text_mask(original, erased):
-    o = np.asarray(original.convert("RGB")).astype(np.int16)
-    e = np.asarray(erased.convert("RGB")).astype(np.int16)
-    return np.abs(o - e).sum(2) > 60
-
-
-def dedup(contents, textmask=None):
-    def area(b):
-        return max(1, b[2] - b[0]) * max(1, b[3] - b[1])
-
-    def inter(a, b):
-        return max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
-
-    items = []
-    for c in contents:
-        x1, y1, x2, y2 = [int(v) for v in c["pos"]]
-        t = float(textmask[max(0, y1):max(0, y2), max(0, x1):max(0, x2)].sum()) if textmask is not None else float(area(c["pos"]))
-        items.append(dict(c, _n=jnorm(c.get("word")), _t=t, _d=t / area(c["pos"])))
-    related = lambda x, y: (not x["_n"]) or (not y["_n"]) or x["_n"] in y["_n"] or y["_n"] in x["_n"]
-    alive = list(range(len(items)))
-    for i in sorted(alive, key=lambda i: -area(items[i]["pos"])):
-        B = items[i]
-        kids = [items[k] for k in alive if k != i and area(items[k]["pos"]) < area(B["pos"]) and inter(B["pos"], items[k]["pos"]) > 0.6 * area(items[k]["pos"])]
-        other = sum(1 for C in kids if not related(B, C))
-        if other >= 2 and other > len(kids) - other:
-            alive.remove(i)
-    changed = True
-    while changed:
-        changed = False
-        for i in alive:
-            for k in alive:
-                A, C = items[i], items[k]
-                if i == k or not A["_n"] or A["_n"] != C["_n"] or A["_t"] < C["_t"]:
-                    continue
-                if inter(A["pos"], C["pos"]) <= 0.4 * min(area(A["pos"]), area(C["pos"])):
-                    continue
-                alive.remove(k if A["_d"] >= 0.75 * C["_d"] else i)
-                changed = True
-                break
-            if changed:
-                break
-    kept = []
-    for i in sorted(alive, key=lambda i: (-len(items[i]["_n"]), -items[i]["_t"])):
-        c = items[i]
-        if any(inter(c["pos"], k["pos"]) > 0.4 * min(area(c["pos"]), area(k["pos"])) for k in kept):
-            continue
-        kept.append(c)
-    return [{k: v for k, v in c.items() if k not in ("_n", "_t", "_d")} for c in kept]
-
-
 #효과음 상자마다 원본에서 잰 값 (화면이 이 값으로 그린다). original·erased: PIL 페이지. contents: 페이지 상자 전부
-#→ {상자 id: {keep, color, tilt, stretch, cap, rect, area}}. keep = 그릴 상자 (중복 상자·글자를 못 잰 상자는 False)
+#→ {상자 id: {keep, color, tilt, stretch, cap, rect, area}}. keep = 그릴 상자 (글자를 못 잰 상자는 False)
 #color = 글자색 "#rrggbb", tilt = 회전(도, 반시계 +), stretch = 늘이기(세로/가로), cap = 원본 글자 크기(px), rect = 글자 마스크를 감싸는 직사각형 [가운데 x, 가운데 y, 가로, 세로] (페이지 좌표, 사람이 그린 상자만), area = 글자 넓이 (이은 상자의 폰트를 고를 때)
 #돌린 탐지 상자 (12-03): 감싸는 똑바른 상자로 재고, 글자 마스크는 돌린 상자 안만 쓴다
 def _flat(c, W, H):
@@ -212,8 +147,6 @@ def measure_page(original, erased, contents):
     H, W = out.shape[:2]
     contents = [_flat(c, W, H) for c in contents]
     sfx = [c for c in contents if c.get("sfx") and (c.get("translated") or "").strip()]
-    rot = {c.get("id") for c in sfx if c.get("pos_rot")}   # 돌린 상자(12-03)는 감싸는 상자끼리 겹쳐도 중복으로 빼지 않는다
-    kept = {c.get("id") for c in dedup([c for c in sfx if c.get("id") not in rot], text_mask(original, erased))} | rot
     page_key = hashlib.md5(src.tobytes()).digest()
     looks = {}
     with _lock:
@@ -221,18 +154,18 @@ def measure_page(original, erased, contents):
             px1, py1, px2, py2 = [int(v) for v in c["pos"]]
             bx1, by1, bx2, by2 = [int(v) for v in (c.get("mask_area") or c["pos"])]
             bx1, by1, bx2, by2 = max(0, min(bx1, px1)), max(0, min(by1, py1)), min(W, max(bx2, px2)), min(H, max(by2, py2))
-            m = measure_once(page_key, page, (max(0, px1), max(0, py1), min(W, px2), min(H, py2))) if bx2 - bx1 >= 8 and by2 - by1 >= 8 else None   # SAM 2.1 마스크 → 직사각형 → 직사각형에서 색 (sfx_colors)
-            if m is None:
-                looks[c["id"]] = dict(keep=False)
-                continue
             letter = None
-            if c.get("letter") and c.get("mask") and c.get("mask_area"):   # 사람이 그린 효과음 상자: SAM 2.1 글자 마스크로 잰다 (mask 는 mask_area 크기)
+            if c.get("letter") and c.get("mask") and c.get("mask_area"):   # 글자 모양 그대로인 마스크 (RF-DETR. mask 는 mask_area 크기) → 이 마스크로 잰다
                 ax1, ay1 = int(c["mask_area"][0]), int(c["mask_area"][1])
                 k = decode(c["mask"])
                 letter = np.zeros((by2 - by1, bx2 - bx1), bool)
                 letter[ay1 - by1:ay1 - by1 + k.shape[0], ax1 - bx1:ax1 - bx1 + k.shape[1]] = k[:by2 - ay1, :bx2 - ax1]
                 if letter.sum() < 50:
                     letter = None
+            m = measure_once(page_key, page, (max(0, px1), max(0, py1), min(W, px2), min(H, py2)), (bx1, by1), letter) if bx2 - bx1 >= 8 and by2 - by1 >= 8 else None   # 글자 마스크 → 직사각형 → 직사각형에서 색 (sfx_colors)
+            if m is None:
+                looks[c["id"]] = dict(keep=False)
+                continue
             rect = None if letter is None else min_rect(letter)   # 글자 마스크가 있으면 회전·크기를 그걸 감싸는 직사각형으로 정한다
             #기울기는 글자 상자(pos) 안의 지운 어두운 잉크로 잰다. 회전 (11-22 결정): 글자 마스크 전체가 길게 퍼진 방향(주축). 주축이 없으면 CTD 글자 줄 기울기 angle (화면은 시계 방향 + 라 부호를 뒤집는다). 둘 다 없으면 직사각형 각도
             pj = src[max(0, py1):py2, max(0, px1):px2]
@@ -243,7 +176,7 @@ def measure_page(original, erased, contents):
                 t = -float(c["angle"])
             word = c["box_word"] if c.get("group") is not None and "box_word" in c else c.get("word")   # 이은 상자는 묶음 전체 글자
             looks[c["id"]] = dict(
-                keep=c.get("id") in kept,
+                keep=True,
                 color="#%02x%02x%02x" % tuple(int(round(v * 255)) for v in m["color"]),
                 tilt=float(t),
                 stretch=float(c["stretch"]) if "stretch" in c else stretch_of(rect, word) if rect else 1.0,

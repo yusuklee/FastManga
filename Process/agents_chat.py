@@ -10,7 +10,7 @@ from Process.translate import cli_exe, cli_env, cli_work, CliError, NO_WINDOW
 VIEW_SIDE = 1568      # agents_tool.view_page 가 맞추는 긴 변과 같아야 한다
 SERVER = "fastmanga"
 MODELS = ("sonnet", "haiku", "opus", "fable")
-WRITES = ("add_boxes", "read_boxes", "set_translations", "set_words", "erase", "delete_boxes", "link_boxes", "rotate_boxes", "reset_page")   # 프로젝트를 고치는 도구: 끝나면 화면이 그 쪽을 다시 불러온다
+WRITES = ("add_boxes", "read_boxes", "set_translations", "set_words", "erase", "delete_boxes", "link_boxes", "rotate_boxes", "reset_page", "paint_mask", "erase_mask", "clear_mask")   # 프로젝트를 고치는 도구: 끝나면 화면이 그 쪽을 다시 불러온다
 ERASES = ("erase", "delete_boxes", "reset_page")                                                   # 지운 그림까지 바뀌는 도구
 
 PAGE = {"type": "integer", "description": "Page number, starting at 1"}
@@ -25,14 +25,14 @@ def _tool(name, description, props, required=("page",)):
 TOOLS = [
     _tool("list_pages", "List the pages of the project: page number, how many text boxes it has, and whether its lettering has been erased.", {}, ()),
     _tool("get_page", "Get the text boxes of one page: id, pos [x0, y0, x1, y1], word (source text read by OCR), translated, sfx, "
-          "mask ('auto' = made by OCR, 'none' = no mask yet), for linked boxes group (group number) and order (reading order in the group), "
+          "mask ('auto' = made by OCR, 'painted' = painted with paint_mask, 'none' = no mask yet), for linked boxes group (group number) and order (reading order in the group), "
           "and for rotated boxes rotate (degrees clockwise; pos is the box before rotation, turned around its centre).", {"page": PAGE}),
     _tool("view_page", "Look at a page. kind 'original' = the scan, 'erased' = the page after its lettering was erased, 'mask' = the scan with the boxes' text masks painted magenta. "
           "boxes=true draws the existing text boxes and their ids on the picture. crop=[x0, y0, x1, y1] (full-page pixels) zooms into a region.",
           {"page": PAGE, "kind": {"type": "string", "enum": ["original", "erased", "mask"]}, "boxes": {"type": "boolean"}, "crop": BOX}),
     _tool("add_boxes", "Add text boxes for lettering that has no box yet. Each box is [x0, y0, x1, y1] in full-page pixels, tight around one lettering group. "
-          "Returns the new ids. The new boxes are not read yet: call read_boxes next.", {"page": PAGE, "boxes": {"type": "array", "items": BOX}}, ("page", "boxes")),
-    _tool("read_boxes", "Run OCR on boxes (fills word and the erase mask). Without ids it reads every box that has not been read yet.", {"page": PAGE, "ids": IDS}),
+          "Returns the new ids. The new boxes have no mask and are not read yet: call read_boxes for them (it reads the text and makes their masks).", {"page": PAGE, "boxes": {"type": "array", "items": BOX}}, ("page", "boxes")),
+    _tool("read_boxes", "Run OCR on boxes (fills word) and make their text masks. A mask painted with paint_mask is kept. A box that comes back with mask \"none\" got no mask (no lettering shape was found in it): only that box needs paint_mask. Without ids it reads every box that has not been read yet.", {"page": PAGE, "ids": IDS}),
     _tool("set_translations", "Write translations into boxes. New translations are not drawn until the user presses Render or PROCESS. For linked boxes, give the whole word's translation to the first box of the group (order 1): it is split over the group's boxes.",
           {"page": PAGE, "translations": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "integer"}, "text": {"type": "string"}}, "required": ["id", "text"]}}}, ("page", "translations")),
     _tool("set_words", "Correct the source text of boxes when OCR misread it. Write what the lettering in the picture really says. Translation, position and mask stay as they are.",
@@ -47,6 +47,15 @@ TOOLS = [
           "(clockwise, 0 = upright, the slant of the lettering) and optionally pos [x0, y0, x1, y1] = the new box before rotation (full-page pixels; to move or resize it), turned around its centre. "
           "Reading, erasing and drawing then use only the inside of the rotated box. Source text, translation and mask are kept.",
           {"page": PAGE, "boxes": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "integer"}, "angle": {"type": "number"}, "pos": BOX}, "required": ["id", "angle"]}}}, ("page", "boxes")),
+    _tool("paint_mask", "Paint the text mask of a box (the pixels that will be erased) with a round brush. lines = brush strokes, each a list of [x, y] points joined in order (one point = a dot). "
+          "width = brush thickness in pixels. Run the strokes along the lettering with a width a little thicker than its strokes, so the brush covers the letters fully, outline included. "
+          "lines and width are in full-page pixels; or, if you picked them on a crop view, give that same crop and use pixels of the crop picture. Returns the mask size and how many pixels were added.",
+          {"page": PAGE, "id": {"type": "integer"}, "lines": {"type": "array", "items": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "minItems": 1}, "minItems": 1},
+           "width": {"type": "number", "exclusiveMinimum": 0}, "crop": BOX}, ("page", "id", "lines", "width")),
+    _tool("erase_mask", "Rub out part of a box's mask with the same brush as paint_mask (same lines, width and crop). Use it where the mask spilled onto the artwork.",
+          {"page": PAGE, "id": {"type": "integer"}, "lines": {"type": "array", "items": {"type": "array", "items": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}, "minItems": 1}, "minItems": 1},
+           "width": {"type": "number", "exclusiveMinimum": 0}, "crop": BOX}, ("page", "id", "lines", "width")),
+    _tool("clear_mask", "Remove the whole mask of a box, to paint it again from nothing.", {"page": PAGE, "id": {"type": "integer"}}, ("page", "id")),
     _tool("reset_page", "Reset a page to the original image: removes all its text boxes and its erased picture (the reset button of the tool bar). Only when the user asks for it.",
           {"page": PAGE}, ("page",)),
 ]
@@ -54,8 +63,9 @@ TOOLS = [
 SYSTEM = """You are the assistant inside FastManga, a manga translation app. The user is working on one project and talks to you in the app's CHAT panel.
 You act only through the fastmanga tools. Pages are numbered from 1. The project is translated from {source} into {target}.
 
-A page has text boxes: id, pos [x0, y0, x1, y1], word (source text read by OCR), translated, sfx, mask ('auto' = made by OCR, or 'none').
-Coordinates: every position you receive or give is in pixels of the full-page picture that view_page returns. Never take coordinates from a cropped view.
+A page has text boxes: id, pos [x0, y0, x1, y1], word (source text read by OCR), translated, sfx, mask ('auto' = made by OCR, 'painted' = painted by you, or 'none').
+Coordinates: every position you receive or give is in pixels of the full-page picture that view_page returns. Never take box positions from a cropped view.
+Only paint_mask and erase_mask accept points picked on a crop: give them that same crop, and the lines and width in pixels of the crop picture.
 
 What the user usually asks:
 - Check translations: get_page, compare word with translated (view_page when the picture matters), fix with set_translations.
@@ -65,13 +75,28 @@ What the user usually asks:
   (dark strokes, readable letters, an obvious smudge). Faint ghosts, slight tone differences and soft blur are fine: leave them and do not zoom in to hunt for them.
   Only for a box that is plainly bad: erase it with model {erase_first}. If it is still plainly bad after that, try {erase_rest}, one try each, in that order.
   Then stop and say what is left. If the box itself is in the wrong place (it does not cover the lettering), delete_boxes, add a better box, read_boxes and erase it once.
-- Find missed lettering: view_page with kind "original" and boxes=true. For dialogue, narration or sound-effect lettering that no box covers, call add_boxes.
-  Right after adding, check the new boxes: view_page kind "original" with boxes=true and crop around them. If a box does not tightly cover its lettering
-  (cut off, too big, off place, or the lettering is slanted), fix it with rotate_boxes (pos = the corrected box, angle = the slant of the lettering), then check once more.
-  Then read_boxes, then set_translations for them. Do not erase them: the user erases with Erase or PROCESS.
+- Find missed lettering. Always these steps, in this order, none skipped:
+  1. view_page with kind "original" and boxes=true. For dialogue, narration or sound-effect lettering that no box covers, call add_boxes.
+  2. Check the new boxes in one look: view_page kind "original" with boxes=true and crop around them.
+     If a box does not tightly cover its lettering (cut off, too big, off place, or the lettering is slanted), fix it with rotate_boxes
+     (pos = the corrected box, angle = the slant of the lettering). Check once more only if you changed something.
+  3. read_boxes with the ids of those boxes. It reads the text and makes each box's mask itself. Never touch the mask of a box that got one
+     (no paint_mask, erase_mask or clear_mask on it, and no need to look at it).
+  4. Only for a box that read_boxes returns with mask "none": paint its mask yourself with paint_mask and check it once (see "Painting a mask").
+  5. set_translations for the new boxes. Do not erase them: the user erases with Erase or PROCESS.
 - Agent detect (a message starting with "Agent detect"): the pictures of those boxes are attached; read the lettering from them yourself
   (only if a picture is missing: view_page kind "original" with crop = that box's pos). Write exactly what it says with set_words and its translation with set_translations.
+  The mask: the app has already made the mask of each box where it could, and the message says which boxes have none. Never touch the mask of a box that has one
+  (no paint_mask, erase_mask or clear_mask on it, and no need to look at it). Only for a box the message says has no mask: paint all of its mask yourself with paint_mask
+  (crop = the crop written for its picture, lines and width in pixels of that picture) and check it once (see "Painting a mask").
   If a box has no lettering, say so and leave it. Do not add, delete, OCR (read_boxes) or erase boxes.
+- Painting a mask: paint_mask is a brush. It marks the pixels of a box's lettering that will be erased. Look at a crop of the box first and give that crop to paint_mask.
+  Draw strokes that follow the lettering: for each letter, lines through the middle of its strokes, with width a little thicker than the strokes of the lettering
+  (for a small or thin word one line through the whole word is enough). Every letter of the box must end up fully under the brush, outline included.
+  A little background around the letters is fine; whole letters left uncovered are not.
+  Check with view_page kind "mask" (magenta = mask) and crop around the box, box by box: count the letters of the word and see that each one is covered.
+  A letter or part still showing: paint_mask more strokes over it. Mask far over the artwork or another box's lettering: erase_mask over that part, or clear_mask and paint again.
+  Only paint masks when a task above says so or the user asks.
 - Text boxes can be rotated to fit the lettering: for slanted lettering, rotate_boxes its box to the slant of the lettering so it fits tightly
   (angle = the slant, pos = a tight box before rotation). When you add a box for slanted lettering, rotate it right after add_boxes.
 - You do not draw (render) lettering. The user draws it with Render or PROCESS.
@@ -94,6 +119,15 @@ def _scale(project, page):
     return min(2, VIEW_SIDE / max(W, H)), W, H
 
 
+#crop (쪽 전체 그림의 픽셀) → 원본에서 자를 자리. 쪽 밖은 잘라 낸다
+def _area(crop, s, W, H):
+    x0, y0, x1, y1 = (v / s for v in crop)
+    area = [max(0, int(min(x0, x1))), max(0, int(min(y0, y1))), min(W, int(max(x0, x1)) + 1), min(H, int(max(y0, y1)) + 1)]
+    if area[2] - area[0] < 4 or area[3] - area[1] < 4:
+        raise ValueError(f"crop {list(crop)} is outside the page picture ({round(W * s)}x{round(H * s)})")
+    return area
+
+
 def _text(v):
     return [{"type": "text", "text": v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)}]
 
@@ -103,15 +137,16 @@ def _ids(args):
 
 
 #쪽 그림. boxes 면 이미 있는 상자의 테두리와 번호를 그 위에 그린다 (어디에 상자가 없는지 모델이 눈으로 보게)
+def _jpeg(img):
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=90)
+    return buf.getvalue()
+
+
 def _view(project, page, args):
     s, W, H = _scale(project, page)
     kind, crop = args.get("kind") or "original", args.get("crop")
-    area = None
-    if crop:
-        x0, y0, x1, y1 = (v / s for v in crop)
-        area = [max(0, int(min(x0, x1))), max(0, int(min(y0, y1))), min(W, int(max(x0, x1)) + 1), min(H, int(max(y0, y1)) + 1)]
-        if area[2] - area[0] < 4 or area[3] - area[1] < 4:
-            raise ValueError(f"crop {list(crop)} is outside the page picture ({round(W * s)}x{round(H * s)})")
+    area = _area(crop, s, W, H) if crop else None
     data = T.view_page(project, page, "original" if kind == "mask" else kind, area)
     img = Image.open(io.BytesIO(data))
     if kind == "mask":   #상자들의 글자 마스크를 마젠타로 칠해 보여 준다 (12-03)
@@ -145,11 +180,9 @@ def _view(project, page, args):
             tw = draw.textlength(label, font_size=22) + 8
             draw.rectangle([a, max(0, b - 26), a + tw, max(0, b - 26) + 26], fill=(255, 0, 200))
             draw.text((a + 4, max(0, b - 26) + 1), label, fill=(255, 255, 255), font_size=22)
-        buf = io.BytesIO()
-        img.save(buf, format="JPEG", quality=90)
-        data = buf.getvalue()
+        data = _jpeg(img)
     if area:
-        note = f"Page {page} ({kind}), zoomed crop of {[round(v) for v in crop]}. This crop is {img.width}x{img.height} px: do not take coordinates from it."
+        note = f"Page {page} ({kind}), zoomed crop of {[round(v) for v in crop]}. This crop is {img.width}x{img.height} px: do not take box positions from it. For paint_mask and erase_mask you may give lines and width in pixels of this picture together with crop={[round(v) for v in crop]}."
     else:
         note = f"Page {page} ({kind}), full page, {img.width}x{img.height} px. Box positions in every tool are pixels of this picture."
     if args.get("boxes"):
@@ -165,7 +198,18 @@ def _call(project, tool, args):
     page = int(args["page"])
     if tool == "view_page":
         return _view(project, page, args)
-    s, _, _ = _scale(project, page)
+    s, W, H = _scale(project, page)
+    if tool in ("paint_mask", "erase_mask"):
+        crop = args.get("crop")
+        if crop:   # 잘라 본 그림에서 그은 선: 그 그림의 픽셀 → 원본 (view_page 가 그 조각을 키운 배율로 나눈다)
+            area = _area(crop, s, W, H)
+            z, ox, oy = min(2, VIEW_SIDE / max(area[2] - area[0], area[3] - area[1])), area[0], area[1]
+        else:
+            z, ox, oy = s, 0, 0
+        real = [[[ox + p[0] / z, oy + p[1] / z] for p in line] for line in args["lines"]]
+        return _text(getattr(T, tool)(project, page, int(args["id"]), real, args["width"] / z))
+    if tool == "clear_mask":
+        return _text(T.clear_mask(project, page, int(args["id"])))
     if tool == "get_page":
         return _text([{**c, "pos": [round(v * s) for v in c["pos"]]} for c in T.get_page(project, page)])
     if tool == "add_boxes":
@@ -265,10 +309,10 @@ def _codex(proc_box, chat, body, system, text, mcp, session, effort, line, image
         yield line({"t": "done", "error": (fail or (tail[-1] if tail else "Codex stopped without an answer"))[:400], "session": session})
 
 
-#Agent detect (12-02): 상자 자리를 원본에서 잘라(조금 넓혀) view_page 의 crop 과 같은 크기로 키운 JPEG 들. 돌려주는 것: [(상자 번호, JPEG bytes)]
+#Agent detect (12-02): 상자 자리를 원본에서 잘라(조금 넓혀) view_page 의 crop 과 같은 크기로 키운 JPEG 들. 돌려주는 것: [(그림 이름, JPEG bytes)]
 def _box_pictures(project, page, ids):
     boxes = {c["id"]: c for c in T.get_page(project, page)}
-    _, W, H = _scale(project, page)
+    s, W, H = _scale(project, page)
     out = []
     for i in ids:
         c = boxes.get(int(i))
@@ -276,7 +320,8 @@ def _box_pictures(project, page, ids):
             continue
         x0, y0, x1, y1 = c["pos"]
         m = 0.08 * max(x1 - x0, y1 - y0)
-        out.append((c["id"], T.view_page(project, page, "original", [int(max(0, x0 - m)), int(max(0, y0 - m)), int(min(W, x1 + m)), int(min(H, y1 + m))])))
+        crop = [round(v * s) for v in (max(0, x0 - m), max(0, y0 - m), min(W, x1 + m), min(H, y1 + m))]   # paint_mask 에 crop 으로 그대로 주면 같은 자리가 나온다
+        out.append((f"box {c['id']} (crop {crop})", T.view_page(project, page, "original", _area(crop, s, W, H))))
     return out
 
 
@@ -303,9 +348,21 @@ def run(body, base):
             s, _, _ = _scale(project, page)
             note += " Boxes on that page: " + json.dumps([{**c, "pos": [round(v * s) for v in c["pos"]]} for c in T.get_page(project, page)], ensure_ascii=False)
         note += "]\n\n"
-        pics = _box_pictures(project, page, body["look"]) if body.get("look") and 1 <= page <= len(pages) else []
+        if body.get("look") and 1 <= page <= len(pages):
+            #Agent detect: 마스크 없는 상자에 앱이 RF-DETR 마스크를 먼저 칠해 둔다 (12-09). 화면에는 도구 하나가 돈 것처럼 알린다 (그 쪽을 다시 불러오게)
+            #마스크가 나온 상자는 에이전트가 건드리지 않는다 (사용자 결정: 에이전트의 붓질은 빗나가서 잘 나온 마스크를 망친다). 후보가 없던 상자만 에이전트가 칠한다
+            yield line({"t": "tool", "id": "auto_mask", "name": "auto_mask", "args": {"page": page}})
+            try:
+                made = T.auto_mask(project, page, [int(i) for i in body["look"]])
+            except Exception:
+                made = None   # 모델을 못 올렸다 등: 마스크 없이 간다 (에이전트가 처음부터 칠한다)
+            yield line({"t": "tool_done", "id": "auto_mask", "name": "auto_mask", "page": page, "ok": made is not None, "changed": bool(made), "picture": False})
+            pics = _box_pictures(project, page, body["look"])
         if pics:
-            note += f"[Attached pictures, in order: box {', box '.join(str(i) for i, _ in pics)} on page {page}, cut from the original scan (a little wider than the box). Read the lettering from them directly; do not call view_page.]\n\n"
+            note += (f"[Attached pictures, in order: {', '.join(t for t, _ in pics)}. They are from page {page}, cut from the original scan (a little wider than the box). "
+                     "Read the lettering from them directly; do not call view_page to read it.]\n\n")
+            bare = [c["id"] for c in T.get_page(project, page) if c["id"] in [int(i) for i in body["look"]] and c["mask"] == "none"]
+            note += f"[Masks: {'boxes ' + str(bare) + ' have no mask, paint those' if bare else 'every one of those boxes already has its mask'}. Do not change the mask of a box that already has one.]\n\n"
         python = os.path.join(os.path.dirname(sys.executable), "python.exe")   # 앱은 창 없는 pythonw 로 돌 수 있다. 도구 프로그램은 표준 입출력이 있는 python 으로
         mcp = [python if os.path.isfile(python) else sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "agents_mcp.py"), base, project]
         #다시 지울 때의 모델 순서: lama → flux (12-03 사용자 결정으로 지우기에서 Codex 를 뺌. 전에는 codex → lama → flux)

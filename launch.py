@@ -29,12 +29,10 @@ def setup_env():
 #처음 켤 때 허깅페이스에서 받는 모델 (저장소, 받을 파일, 버전)
 def hf_models():
     from Process.hayai import REPO, REV, PROC_REPO, PROC_REV, PATTERNS, PROC_PATTERNS
-    from Process.sam_mask import REPO as SAM_REPO, REV as SAM_REV, PATTERNS as SAM_PATTERNS
     return [
-        ("mayocream/koharu-layout-rfdetr-seg-2xl-1152", ["model.safetensors"], None),   # RF-DETR
+        ("yusuklee/koharu-layout-highres-fp16", ["model.safetensors"], "f6e1cc98202bf451601cbf1a7d2fa78d4e004341"),   # RF-DETR 1920 (상자 + 글자 마스크, 16비트 사본 93MB. Process/detect_ocr.py 의 RF_REPO · RF_REV 와 같게)
         (REPO, PATTERNS, REV),   # OCR (HAYAI, 16비트 314MB)
         (PROC_REPO, PROC_PATTERNS, PROC_REV),   # HAYAI 전처리기
-        (SAM_REPO, SAM_PATTERNS, SAM_REV),   # 효과음의 글자 마스크 (SAM 2.1, 16비트 449MB)
     ]
 
 

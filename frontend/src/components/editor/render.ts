@@ -294,12 +294,8 @@ export function renderPage(
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.lineJoin = "round";
-  //탐지가 같은 대사를 합친 상자와 줄마다 낸 상자로 겹쳐 내면, 큰 상자 안에 대부분 들어간 작은 상자는 그리지 않는다
-  //(사용자가 그린 상자는 탐지 중복이 아니니 다른 상자를 가리지 않는다. 큰 효과음 상자 안의 대사 등)
-  const area = (b: number[]) => Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]);
-  const inter = (a: number[], b: number[]) => Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])) * Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
   const shown = contents.filter((c) => c.translated && !c.hold);   //hold = Agent detect 로 채우고 아직 안 그린 상자
-  const drawn = shown.filter((c) => c.pos_rot || !shown.some((o) => o !== c && !o.user && !o.pos_rot && area(o.pos) > area(c.pos) && inter(o.pos, c.pos) > 0.6 * area(c.pos)));   //돌린 상자(12-03)는 겹쳐도 그린다
+  const drawn = shown;   //겹친 상자도 모두 그린다 (12-09: 겹친 상자는 탐지 때 정리한다, detect_ocr.rf_clean)
   for (const c of drawn) {
     //c.box: 사용자가 손잡이로 정한 글자 자리 (11-28). 있으면 말풍선 모양 대신 그 자리에 맞춰 줄을 나눈다 (자리를 넓히면 한 줄에 더 들어가고 말풍선 밖으로 나간다)
     //돌린 탐지 상자 (12-03): 그 상자 안에 그 각도로 (넓히지 않는다)

@@ -60,15 +60,24 @@ def png_response(out):
     return Response(buf.getvalue(), media_type="image/png")
 
 
+#설정 창의 Thresholds (12-09): 화면이 탐지·읽기 요청마다 "대사,효과음" 문턱값을 보낸다. 그 뒤의 지우기·CHAT 도 같은 값을 쓴다 (detect_ocr.TH)
+def use_th(th):
+    mod = models()[0]
+    if th:
+        text, sfx = (min(0.95, max(mod.LOW, float(v))) for v in th.split(","))
+        mod.TH.update(text=text, onomatopoeia=sfx)
+    return mod
+
+
 @app.post("/detect")
-async def detect(file: UploadFile, classes: str = Form("text")):
+async def detect(file: UploadFile, classes: str = Form("text"), th: str = Form("")):
     wanted = tuple(c.strip() for c in classes.split(",") if c.strip()) or ("text",)
-    return models()[0].detect_boxes(Image.open(io.BytesIO(await file.read())), wanted)
+    return use_th(th).detect_boxes(Image.open(io.BytesIO(await file.read())), wanted)
 
 
 @app.post("/ocr")
-async def ocr_route(file: UploadFile, contents: str = Form(...), ocr: str = Form("hayai")):
-    return models()[0].ocr_boxes(Image.open(io.BytesIO(await file.read())), json.loads(contents), ocr)
+async def ocr_route(file: UploadFile, contents: str = Form(...), ocr: str = Form("hayai"), th: str = Form("")):
+    return use_th(th).ocr_boxes(Image.open(io.BytesIO(await file.read())), json.loads(contents), ocr)
 
 
 @app.post("/paddle_ocr/prepare")
@@ -201,9 +210,10 @@ async def censor_mask(censor):
 
 
 @app.post("/inpaint_lama")
-async def inpaint_lama_route(file: UploadFile, contents: str = Form(...), model: str = Form("lama"), tile: int = Form(0)):   # model: lama 또는 flux (설정의 Inpainting model). tile: 조각의 최대 한 변 (0 = 모델 기본값. 고급 지우기는 상자를 안 쪼개려고 크게 준다)
+async def inpaint_lama_route(file: UploadFile, contents: str = Form(...), model: str = Form("lama"), tile: int = Form(0), original: UploadFile = None):   # model: lama 또는 flux (설정의 Inpainting model). tile: 조각의 최대 한 변 (0 = 모델 기본값. 고급 지우기는 상자를 안 쪼개려고 크게 준다)
     image, boxes = Image.open(io.BytesIO(await file.read())), json.loads(contents)
-    return png_response(models()[1].inpaint_lama(image, boxes, tile=tile or None, model=model))
+    first = Image.open(io.BytesIO(await original.read())) if original is not None else image   # 원본 쪽 그림: 마스크 없는 상자의 글자 마스크를 여기서 잰다 (12-09). file 이 이미 지운 그림일 때만 따로 온다
+    return png_response(models()[1].inpaint_lama(image, boxes, tile=tile or None, model=model, original=first))
 
 
 #Codex 로 효과음 바꾸기 (Process/codex_image.py replace_box, 12-02 사용자가 정한 합치는 방식): 원본 쪽 + 상자들 → 상자마다 탐지 상자(pos)만 잘라
@@ -280,7 +290,7 @@ async def restore_route(file: UploadFile, erased: UploadFile, contents: str = Fo
     return png_response(models()[1].restore(Image.open(io.BytesIO(await file.read())), Image.open(io.BytesIO(await erased.read())), json.loads(contents)))
 
 
-#효과음 상자마다 원본에서 잰 값 (글자색·회전·늘이기·글자 크기·중복 여부). 화면이 이 값으로 효과음을 그린다 (11-28)
+#효과음 상자마다 원본에서 잰 값 (글자색·회전·늘이기·글자 크기). 화면이 이 값으로 효과음을 그린다 (11-28)
 @app.post("/sfx_measure")
 def sfx_measure_route(file: UploadFile, erased: UploadFile, contents: str = Form(...)):
     models()

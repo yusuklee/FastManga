@@ -96,10 +96,9 @@ More in the [Manual](MANUAL.md): tool bar, view, TEXT panel, CHAT, Agent detect,
 
 ## Models
 
-- Detection: [Koharu Layout RF-DETR Seg 2XL](https://huggingface.co/mayocream/koharu-layout-rfdetr-seg-2xl-1152)
+- Detection and text mask: [Koharu Layout RF-DETR Seg (1920)](https://huggingface.co/mayocream/koharu-layout-highres)
 - OCR: [HAYAI OCR v2.5](https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2.5-nova), optional [PaddleOCR-VL](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.6-GGUF)
-- Text mask: [comic-text-detector](https://github.com/dmMaze/comic-text-detector)
-- Sound effect mask: [SAM 2.1](https://huggingface.co/facebook/sam2.1-hiera-large)
+- Text line angle: [comic-text-detector](https://github.com/dmMaze/comic-text-detector)
 - Inpainting: [LaMa (anime-manga-big-lama)](https://github.com/advimman/lama), [FLUX.3 Klein (GGUF)](https://huggingface.co/unsloth/flux-3-image-klein-GGUF)
 - Translation: Gemini flash models, Claude (Sonnet / Haiku / Opus), ChatGPT, or a local GGUF model via llama.cpp
 

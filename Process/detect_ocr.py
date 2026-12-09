@@ -18,6 +18,9 @@ load_dotenv()
 
 HAS_TEXT = re.compile(r'[ぁ-んァ-ヶ一-龯가-힣0-9A-Za-z]')
 
+#상자와 글자 마스크를 같이 내는 탐지 모델 (12-09 사용자 결정: 1920 모델 하나의 상자·마스크. 16비트)
+#가중치 = mayocream/koharu-layout-highres(68077eb0) 를 16비트로만 바꾼 사본 (내려받기 절반. 결과는 원본과 같다)
+RF_REPO, RF_REV, RF_SIZE = "yusuklee/koharu-layout-highres-fp16", "f6e1cc98202bf451601cbf1a7d2fa78d4e004341", 1920
 _rfdetr = None
 
 
@@ -31,7 +34,7 @@ class KeepThenResize(PostProcess):
         results = super().forward({"pred_logits": logits, "pred_boxes": outputs["pred_boxes"]}, target_sizes)   # 마스크 없이: 점수·종류·상자만
         picked = torch.topk(logits.sigmoid().view(logits.shape[0], -1), self.num_select, dim=1)[1] // logits.shape[2]   # 후보마다 몇 번째 마스크인가
         for i, r in enumerate(results):
-            keep = r["scores"] > THRESHOLD
+            keep = r["scores"] >= LOW
             h, w = target_sizes[i].tolist()
             r.update(scores=r["scores"][keep], labels=r["labels"][keep], boxes=r["boxes"][keep],
                      masks=F.interpolate(masks[i][picked[i][keep]].unsqueeze(1), size=(int(h), int(w)), mode="bilinear", align_corners=False) > 0.0)
@@ -41,9 +44,9 @@ class KeepThenResize(PostProcess):
 def get_rfdetr():
     global _rfdetr
     if _rfdetr is None:
-        m = RFDETRSeg2XLarge(pretrain_weights=None, resolution=1152, num_select=160, num_classes=4)
+        m = RFDETRSeg2XLarge(pretrain_weights=None, resolution=RF_SIZE, num_select=160, num_classes=4)
         m.model.model.load_state_dict(
-            load_file(hf_hub_download("mayocream/koharu-layout-rfdetr-seg-2xl-1152", "model.safetensors"), device="cpu"),
+            load_file(hf_hub_download(RF_REPO, "model.safetensors", revision=RF_REV), device="cpu"),
             strict=True,
         )
         m.model.class_names = ["text", "onomatopoeia", "bubble", "panel"]
@@ -187,15 +190,31 @@ def ocr_boxes(image, boxes, ocr="hayai"):
         x1, y1, x2, y2 = erase
         return np.logical_and(mask, rotbox.inside(b["pos"], rotbox.rot(b), H, W)[y1:y2, x1:x2])
 
+    #comic-text-detector 는 대사 줄의 기울기(text_angle)에만 쓴다 (12-09: 글자 마스크는 RF-DETR, 글자 크기는 글자 수로만)
     prob, line_map = get_word_line_maps(image)
     page_mask = filter_expand_ctd_mask(prob)
-    ink = (np.array(image.convert("L")) < 100) & page_mask       # 실제 잉크 픽셀 (줄 나누기용)
-
-    n, labels, stats, _ = cv2.connectedComponentsWithStats(page_mask.astype(np.uint8))
-    bbox = {i: (int(x), int(y), int(x + w), int(y + h)) for i, (x, y, w, h, a) in enumerate(stats) if i > 0}
-
-    erase_boxes = [expand_RF(labels, bbox, pos) for pos in text_boxes]
-    crops = [Image.fromarray(rotbox.upright(arr, rotbox.grow(b["pos"]), rotbox.rot(b))) if rotbox.rot(b) else image.crop(pos) for b, pos in zip(boxes, text_boxes)]   # 펴서 읽을 때는 조금 넓혀서 (글자 끝이 잘리지 않게)
+    cands = [c for c in rf_page(image) if c["kind"] in GROW]   # 대사·효과음 후보 (점수 LOW 이상). 탐지 때 구한 것을 다시 쓴다
+    #읽기 전에 (12-09, Koharu 를 따름): 자른 그림 안에 든 다른 상자의 글자를 그 그림의 가운데 색으로 덮는다 (상자가 옆 글자까지 덮어도 제 글자만 읽게)
+    hi = [c for c in cands if c["score"] >= TH[c["kind"]]]
+    def own_crop(b, pos):
+        x1, y1, x2, y2 = pos
+        crop = arr[y1:y2, x1:x2].copy()
+        other = np.zeros(crop.shape[:2], bool)
+        for c in hi:
+            cx1, cy1, cx2, cy2 = c["pos"]
+            ix1, iy1, ix2, iy2 = max(x1, cx1), max(y1, cy1), min(x2, cx2), min(y2, cy2)
+            if ix2 > ix1 and iy2 > iy1:
+                other[iy1 - y1:iy2 - y1, ix1 - x1:ix2 - x1] |= c["mask"][iy1 - cy1:iy2 - cy1, ix1 - cx1:ix2 - cx1]
+        own = rf_mask(cands, b, pos)[0]
+        if own is not None:
+            other &= ~own
+        if other.any():
+            other = cv2.dilate(other.astype(np.uint8), square(3)) > 0
+            if own is not None:
+                other &= ~own
+            crop[other] = np.median(crop.reshape(-1, 3), axis=0)
+        return Image.fromarray(crop)
+    crops = [Image.fromarray(rotbox.upright(arr, rotbox.grow(b["pos"]), rotbox.rot(b))) if rotbox.rot(b) else own_crop(b, pos) for b, pos in zip(boxes, text_boxes)]   # 펴서 읽을 때는 조금 넓혀서 (글자 끝이 잘리지 않게)
     # 사용자가 이은 상자: 순서대로 같은 높이로 맞춰 가로로 이어 붙여 한 번에 읽고, 첫 상자에 넣는다 (나머지는 빈 글자)
     groups = {}
     for i, b in enumerate(boxes):
@@ -218,29 +237,42 @@ def ocr_boxes(image, boxes, ocr="hayai"):
     box_words = dict(zip(sorted(grouped), ocr_texts([crops[i] for i in sorted(grouped)], ocr))) if grouped else {}
 
     lines = []
-    for i_, (b, pos, erase, word) in enumerate(zip(boxes, text_boxes, erase_boxes, words)):
+    from Process.sfx_style import stroke_width, sfx_colors, letter_size
+    for i_, (b, pos, word) in enumerate(zip(boxes, text_boxes, words)):
         if not HAS_TEXT.search(word):
             if not b.get("user") and b.get("group") is None:
                 continue
             word = ""
-        ex1, ey1, ex2, ey2 = erase
-        mask, letter = clip(b, erase, page_mask[ey1:ey2, ex1:ex2]), False
-        from Process.sfx_style import stroke_width
-        # 글자 마스크 (11-19 결정): 대사는 전부 comic-text-detector, 효과음은 전부 SAM 2.1. 글자색·테두리·굵기를 정하는 방식은 둘이 같다 (enclosed_colors)
-        if b.get("sfx"):   # 효과음: SAM 2.1 마스크 → 최적의 직사각형 → 직사각형에서 색 (11-20 결정)
-            from Process import sam_mask
-            from Process.sfx_style import sfx_colors
-            erase, mask = sam_mask.letter_mask(image, pos)   # 지우기도 SAM 2.1 마스크로
-            mask = clip(b, erase, mask)
-            letter = True                                    # 회전·크기도 이 마스크를 감싸는 가장 작은 직사각형으로 정한다 (11-19 결정: 탐지기가 잡은 상자도 사람이 그린 상자와 같게)
-            color, stroke, stroke_w, glyph = sfx_colors(image, pos)
-            from Process.sfx_style import letter_size
-            size = letter_size(mask, box_words.get(i_, word) if b.get("group") is not None else word)   # 글자 마스크의 넓이 ÷ 글자 수 (11-27). 마스크가 비면 0 → 아래에서 예전 방식
+        # 글자 마스크 (12-09 사용자 결정): 대사·효과음 모두 RF-DETR 후보의 마스크 (rf_mask). 후보가 없으면 상자 전체 (found = False)
+        # 글자색·테두리·굵기를 정하는 방식은 대사와 효과음이 같다 (enclosed_colors)
+        painted = bool(b.get("wand") and b.get("mask") and b.get("mask_area"))   # 에이전트가 칠한 마스크 (agents_tool.paint_mask, 12-09): RF-DETR 후보 대신 그 마스크를 그대로 쓴다 (상자로 자르지 않는다)
+        if painted:
+            erase = [int(v) for v in b["mask_area"]]
+            mask = np.array(Image.open(io.BytesIO(base64.b64decode(b["mask"]))).convert("L")) > 127
+            found, kind = True, "text" if b.get("mask_kind") == "text" or not b.get("sfx") else "onomatopoeia"   # mask_kind = 앱이 RF-DETR 대사 후보로 만든 마스크 (Agent detect): 넓히기 40%
+        else:
+            mask, kind = rf_mask(cands, b, pos)
+            found = mask is not None
+            erase = [int(v) for v in pos]
+            mask = clip(b, erase, mask if found else np.ones((erase[3] - erase[1], erase[2] - erase[0]), bool))
+        #글자 수: 이 상자에 든 글자. 이은 상자는 묶음 글자가 첫 상자에만 있어, 빈 상자는 상자마다 따로 읽어 둔 글자로 센다
+        count = len("".join(word.split())) or (len("".join(box_words.get(i_, "").split())) if b.get("group") is not None else 0)
+        src = b["pos"] if rotbox.rot(b) else pos   # 돌린 상자는 돌리기 전 상자의 크기
+        bw, bh = src[2] - src[0], src[3] - src[1]
+        letter = bool(b.get("sfx")) and found   # 효과음의 회전·크기도 이 마스크를 감싸는 가장 작은 직사각형으로 정한다 (11-19 결정: 탐지기가 잡은 상자도 사람이 그린 상자와 같게)
+        if b.get("sfx"):   # 효과음: 글자 마스크 → 최적의 직사각형 → 직사각형에서 색 (11-20 결정)
+            color, stroke, stroke_w, glyph = sfx_colors(image, pos, erase, mask if found else None)
+            size = letter_size(mask, box_words.get(i_, word) if b.get("group") is not None else word) if found else 0   # 글자 마스크를 감싸는 직사각형 ÷ 글자 수 (11-27)
+            if not size and count:   # 글자 마스크가 없는 효과음 (RF-DETR 후보 없음, 12-09): Agent detect 상자와 같은 셈 = 긴 변 ÷ 글자 수 의 80%, 그것이 짧은 변보다 크면 짧은 변
+                one = max(bw, bh) / count
+                size = round(0.8 * one if one < min(bw, bh) else min(bw, bh))
         else:              # 대사: RF-DETR 상자에서 색
-            count = len("".join(word.split()))   # 글자 크기 (11-19 결정): 글자 상자 넓이 ÷ 글자 수 의 제곱근 (글자 하나가 차지하는 정사각형의 한 변). 글자가 없으면 예전 방식(글자 줄 굵기)
-            src = b["pos"] if rotbox.rot(b) else pos   # 돌린 상자는 돌리기 전 상자의 넓이
-            size = round(((src[2] - src[0]) * (src[3] - src[1]) / count) ** 0.5) if count else 0
-            color, stroke, stroke_w, glyph = enclosed_colors(arr, pos, page_mask)
+            size = round((bw * bh / count) ** 0.5) if count else 0   # 글자 크기 (11-19 결정): 글자 상자 넓이 ÷ 글자 수 의 제곱근 (글자 하나가 차지하는 정사각형의 한 변)
+            own = np.zeros((H, W), bool)   # 이 상자의 글자 자리 (페이지 크기)
+            if found:
+                own[erase[1]:erase[3], erase[0]:erase[2]] = mask
+            color, stroke, stroke_w, glyph = enclosed_colors(arr, pos, own)
+        size = size or None   # 글자가 없으면 글자 크기도 없다 (12-09 사용자 결정: 전에는 CTD 로 잰 예비값). 번역을 손으로 넣으면 화면이 상자에 맞춰 그린다
         lines.append({
             **({"id": b["id"]} if "id" in b else {}),
             "pos": [float(v) for v in b["pos"]] if rotbox.rot(b) else pos,
@@ -252,10 +284,13 @@ def ocr_boxes(image, boxes, ocr="hayai"):
             "bubble": b.get("bubble"),
             **({"bubble_area": b["bubble_area"], "bubble_mask": b["bubble_mask"]} if b.get("bubble_mask") else {}),
             **({"user": True} if b.get("user") else {}),
+            **({"wand": True} if painted else {}),
+            **({"mask_kind": "text"} if painted and b.get("mask_kind") == "text" else {}),
             **({"letter": True} if letter else {}),   # mask 가 글자 모양 그대로(선+속)다 → 효과음 렌더가 이 마스크로 색·굵기·기울기를 잰다
             **({"sfx": True} if b.get("sfx") else {}),
             **({"group": b["group"], "order": b.get("order"), "box_word": box_words.get(i_, "")} if b.get("group") is not None else {}),
-            "font_size": size or font_size(line_map, ink, pos),
+            "font_size": size,
+            **({"grow": max(1, int(size * GROW[kind] + 0.5))} if found and size else {}),   # 지울 때 마스크를 이 반경(px)의 원으로 넓힌다 (inpaint.box_masks)
             "angle": text_angle(line_map, page_mask, pos),
             "color": color,
             "stroke": stroke,
@@ -265,7 +300,126 @@ def ocr_boxes(image, boxes, ocr="hayai"):
     return lines
 
 
-THRESHOLD = 0.5   # 신뢰도 하한 (글자·의성어·말풍선 모두)
+#신뢰도 하한 (12-09 사용자 결정). 탐지기가 스스로 잡는 상자와 그 마스크: 대사 0.25 · 효과음 0.4 · 말풍선 0.4 · 컷 0.4
+TH = {"text": 0.25, "onomatopoeia": 0.4, "bubble": 0.4, "panel": 0.4}
+LOW = 0.1   # 사용자가 그린 상자의 글자 마스크는 이 점수 이상(0.1 포함)의 대사·효과음 후보로 만든다
+GROW = {"text": 0.40, "onomatopoeia": 0.20}   # 지울 때 글자 마스크를 글자 크기의 이 비율만큼 원으로 넓힌다 (대사 40% · 효과음 20%)
+
+_pages = {}   # 쪽 그림 → 후보 목록. 탐지 때 구한 것을 읽기·지우기가 다시 쓴다 (같은 쪽을 두 번 돌리지 않게)
+_rf_lock = threading.Lock()
+
+
+#겹친 후보 정리 (12-09 사용자 결정). Koharu 의 방식(koharu-ml 의 processor.rs · suppress.rs)을 따랐다. 문턱값을 넘은 후보에만 쓴다
+#1) 한 자리에서 대사와 효과음이 같이 나오면 대사만 남긴다
+#2) 같은 종류의 중복(효과음 빼고): 점수 높은 것부터 남기고, 상자가 반 넘게 같거나(IoU 0.5) 대사가 다른 대사에 80% 이상 들어가 있으면 뺀다
+#3) 효과음 중복(상자가 그만큼 겹치고 작은 쪽 마스크의 반 이상이 겹침)은 하나로 합친다: 감싸는 네모 + 마스크 합침. 더 합칠 것이 없을 때까지
+#4) 두 글자 마스크가 같이 덮은 픽셀은 작은 상자가 갖는다 (큰 상자의 마스크에서 뺀다)
+def rf_clean(cands):
+    area = lambda b: max(0, b[2] - b[0]) * max(0, b[3] - b[1])
+    def overlap(a, b):   # (IoU, 작은 상자가 다른 상자에 든 비율)
+        both = max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
+        return both / max(1, area(a) + area(b) - both), both / max(1, min(area(a), area(b)))
+    def full(c, box):   # 후보 마스크를 box 크기로
+        m = np.zeros((box[3] - box[1], box[2] - box[0]), bool)
+        x1, y1, x2, y2 = c["pos"]
+        m[y1 - box[1]:y2 - box[1], x1 - box[0]:x2 - box[0]] = c["mask"]
+        return m
+    texts = {c["pos"] for c in cands if c["kind"] == "text"}
+    kept = []
+    for c in sorted((c for c in cands if not (c["kind"] == "onomatopoeia" and c["pos"] in texts)), key=lambda c: -c["score"]):
+        dup = lambda k: k["kind"] == c["kind"] and (overlap(k["pos"], c["pos"])[0] >= 0.5 or (c["kind"] == "text" and overlap(k["pos"], c["pos"])[1] >= 0.8))
+        if c["kind"] == "onomatopoeia" or not any(dup(k) for k in kept):
+            kept.append(c)
+    fx = [c for c in kept if c["kind"] == "onomatopoeia"]
+    while True:
+        merged = []
+        for c in sorted(fx, key=lambda c: -c["score"]):
+            for o in merged:
+                iou, nested = overlap(o["pos"], c["pos"])
+                if iou < 0.5 and nested < 0.8:
+                    continue
+                box = (min(o["pos"][0], c["pos"][0]), min(o["pos"][1], c["pos"][1]), max(o["pos"][2], c["pos"][2]), max(o["pos"][3], c["pos"][3]))
+                a, b = full(o, box), full(c, box)
+                small = min(int(a.sum()), int(b.sum()))
+                if small and (a & b).sum() / small >= 0.5:
+                    wa, wb = area(o["pos"]), area(c["pos"])
+                    o.update(pos=box, mask=a | b, score=(o["score"] * wa + c["score"] * wb) / max(1, wa + wb))
+                    break
+            else:
+                merged.append(dict(c))
+        if len(merged) == len(fx):
+            break
+        fx = merged
+    return rf_share([c for c in kept if c["kind"] != "onomatopoeia"] + fx)
+
+
+#마스크 나눠 갖기: 두 글자 후보의 마스크가 같이 덮은 픽셀은 작은 상자가 갖는다 (큰 상자의 마스크에서 뺀다). 작은 상자부터 본다
+def rf_share(out):
+    area = lambda b: max(0, b[2] - b[0]) * max(0, b[3] - b[1])
+    letters = sorted((c for c in out if c["kind"] in GROW), key=lambda c: area(c["pos"]))
+    for i, s in enumerate(letters):
+        for l in letters[i + 1:]:
+            x1, y1, x2, y2 = max(s["pos"][0], l["pos"][0]), max(s["pos"][1], l["pos"][1]), min(s["pos"][2], l["pos"][2]), min(s["pos"][3], l["pos"][3])
+            if x2 > x1 and y2 > y1:
+                sx, sy, lx, ly = s["pos"][0], s["pos"][1], l["pos"][0], l["pos"][1]
+                l["mask"][y1 - ly:y2 - ly, x1 - lx:x2 - lx] &= ~s["mask"][y1 - sy:y2 - sy, x1 - sx:x2 - sx]
+    return out
+
+
+#쪽 하나의 RF-DETR 후보: [{pos: (x1, y1, x2, y2), kind: text/onomatopoeia/bubble/panel, score, mask: 상자 크기 bool}]
+#대사·효과음은 LOW 이상을 모두, 말풍선·컷은 TH 이상만 담는다
+def rf_page(image):
+    import hashlib
+    image = image.convert("RGB")
+    W, H = image.size
+    key = (hashlib.md5(image.tobytes()).digest(), W, H, TH["text"], TH["onomatopoeia"])   # 겹친 후보 정리가 문턱값을 따르니 문턱값도 같이 (설정 창 Thresholds)
+    with _rf_lock:
+        if key not in _pages:
+            d = get_rfdetr().predict(image, threshold=LOW - 1e-6)
+            out = []
+            for k, name in enumerate(d.data["class_name"]):
+                s = float(d.confidence[k])
+                if name not in TH or s < (LOW if name in GROW else TH[name]):
+                    continue
+                x1, y1, x2, y2 = (int(v) for v in d.xyxy[k])
+                x1, y1, x2, y2 = max(0, x1), max(0, y1), min(W, x2 + 1), min(H, y2 + 1)
+                if x2 - x1 < 2 or y2 - y1 < 2:
+                    continue
+                out.append({"pos": (x1, y1, x2, y2), "kind": name, "score": s, "mask": np.asarray(d.mask[k], bool)[y1:y2, x1:x2].copy()})
+            if len(_pages) >= 64:
+                _pages.pop(next(iter(_pages)))
+            _pages[key] = rf_clean([c for c in out if c["score"] >= TH[c["kind"]]]) + [c for c in out if c["score"] < TH[c["kind"]]]   # 문턱값을 넘은 후보는 겹친 것을 정리해서 둔다
+        return _pages[key]
+
+
+#상자의 글자 마스크 (12-09): 상자 안에 반 넘게 들어오는 후보의 마스크를 합친다
+#탐지기가 잡은 상자 = 같은 종류의 후보(TH 이상). 사용자가 그린 상자 = 대사·효과음 후보 모두(LOW 이상). 탐지기 상자에 맞는 후보가 없으면 LOW 까지 내려 본다
+#돌려주는 것: (상자 크기 bool 마스크 또는 None(후보 없음), 넓힐 때의 종류 = 사용자 상자는 점수가 가장 높은 후보의 종류)
+def rf_mask(cands, b, pos):
+    x1, y1, x2, y2 = (int(v) for v in pos)
+    kind = "onomatopoeia" if b.get("sfx") else "text"
+    def part(c):   # 후보 마스크 중 이 상자 안에 든 부분과 그 자리
+        cx1, cy1, cx2, cy2 = c["pos"]
+        ix1, iy1, ix2, iy2 = max(x1, cx1), max(y1, cy1), min(x2, cx2), min(y2, cy2)
+        if ix2 <= ix1 or iy2 <= iy1:
+            return None
+        return (ix1, iy1, ix2, iy2), c["mask"][iy1 - cy1:iy2 - cy1, ix1 - cx1:ix2 - cx1]
+    near = []
+    for c in cands:
+        if c["kind"] not in GROW:   # 글자 마스크는 대사·효과음 후보만 (말풍선·컷 후보는 안 쓴다)
+            continue
+        p = part(c)
+        if p is not None and p[1].sum() * 2 >= c["mask"].sum() > 0:
+            near.append((c, p))
+    picks = near if b.get("user") else [n for n in near if n[0]["kind"] == kind and n[0]["score"] >= TH[kind]] or near
+    m = np.zeros((y2 - y1, x2 - x1), bool)
+    for _, ((ix1, iy1, ix2, iy2), k) in picks:
+        m[iy1 - y1:iy2 - y1, ix1 - x1:ix2 - x1] |= k
+    if not m.any():
+        return None, kind
+    if b.get("user"):
+        kind = max(picks, key=lambda n: n[0]["score"])[0]["kind"]
+    return m, kind
 
 
 #같은 말풍선 안에서 옆으로 붙은 세로줄(위아래가 반 이상 겹치고 사이가 줄 폭보다 좁음)은 한 문장이 쪼개져 잡힌 것 → 한 상자로
@@ -289,17 +443,16 @@ def merge_columns(boxes, owners, sfx):
 
 #DETECT: RF-DETR 로 글자 상자·말풍선만 찾는다 (OCR 없음). id 는 0 부터, word 는 빈 문자열
 def detect_boxes(file, classes=("text",)):
-    image = file.convert("RGB")
-    d = get_rfdetr().predict(image, threshold=THRESHOLD)
-    keep = [(tuple(max(0, int(v)) for v in b), n, k) for k, (b, n) in enumerate(zip(d.xyxy, d.data["class_name"]))]
-    text_boxes = [b for b, n, _ in keep if n in classes]
-    shapes = {b: d.mask[k] for b, n, k in keep if n == "bubble"}   # 말풍선 실제 모양 (페이지 크기)
-    sfx = [n == "onomatopoeia" for _, n, _ in keep if n in classes]
+    cands = [c for c in rf_page(file) if c["score"] >= TH[c["kind"]]]
+    found = [c for c in cands if c["kind"] in classes and c["mask"].any()]   # 글자를 작은 상자에 다 내준 후보는 상자가 아니다 (rf_clean)
+    shapes = {c["pos"]: c["mask"] for c in cands if c["kind"] == "bubble"}   # 말풍선 실제 모양 (말풍선 상자 크기)
+    text_boxes = [c["pos"] for c in found]
+    sfx = [c["kind"] == "onomatopoeia" for c in found]
     owners = assign_bubbles(text_boxes, shapes)
     text_boxes, owners, sfx = merge_columns(text_boxes, owners, sfx)
     # bubble: 글자가 든 말풍선 (렌더 영역. 여럿이 같이 쓰면 프런트가 나눈다). bubble_area/bubble_mask: 말풍선 모양 (지우기·폭 재기)
     return [{"id": i, "pos": p, "bubble": o,
-             **({"bubble_area": o, "bubble_mask": mask_to_text(shapes[o][o[1]:o[3], o[0]:o[2]])} if o else {}),
+             **({"bubble_area": o, "bubble_mask": mask_to_text(shapes[o])} if o else {}),
              "word": "", "page": 1, **({"sfx": True} if s else {})}
             for i, (p, o, s) in enumerate(zip(text_boxes, owners, sfx))]
 
@@ -318,7 +471,7 @@ def color_between(c, a, b):   # c 가 a 와 b 를 섞은 색인가 (글자 가�
 #대사 글자색·테두리 (11-15 결정). 글자 상자를 2px 넓혀 그 안 픽셀을 4가지 색으로 묶는다(바탕, 가장 어두운 색, 가장 밝은 색, 그 셋과 가장 먼 색).
 #한 색을 벽으로 쳤을 때 상자 가장자리에서 닿을 수 없는(갇힌) 다른 색이 있으면 갇힌 색 = 글자색, 벽 색 = 테두리색.
 #후보가 여럿이면 (두 색의 차이) × (갇힌 픽셀 중 글자 마스크 안에 있는 수) 가 가장 큰 쪽. 갇힌 색이 없으면 바탕과 가장 다른 색이 글자색, 테두리 없음.
-#letter: 페이지 크기 글자 마스크 (SAM 2.1 둘째 후보). 갇힌 색을 찾는 방식은 Koharu 의 detection.rs 를 따랐다
+#letter: 페이지 크기 글자 마스크 (RF-DETR). 갇힌 색을 찾는 방식은 Koharu 의 detection.rs 를 따랐다
 #→ (글자색, 테두리색 또는 None, 테두리 굵기 px 또는 None, 글자색으로 본 픽셀(넓힌 상자 크기 bool)). 효과음 렌더(sfx_style.measure)도 이걸 쓴다
 def enclosed_colors(arr, box, letter):
     H, W = arr.shape[:2]
@@ -392,24 +545,16 @@ def enclosed_colors(arr, box, letter):
     return hexc(med(m)), None, None, m
 
 
-#글자 상자 가운데 점이 들어간 말풍선 모양. bubbles: {말풍선 상자: 페이지 크기 모양}
+#글자 상자 가운데 점이 들어간 말풍선. bubbles: {말풍선 상자: 그 상자 크기의 모양}
 def assign_bubbles(boxes, bubbles):
     def owner(box):
         cx, cy = (box[0] + box[2]) // 2, (box[1] + box[3]) // 2
-        return next((b for b, m in bubbles.items() if m[cy, cx]), None)
+        return next((b for b, m in bubbles.items() if b[0] <= cx < b[2] and b[1] <= cy < b[3] and m[cy - b[1], cx - b[0]]), None)
     return [owner(b) for b in boxes]
 
 
-def expand_RF(labels, bbox, box):
-    x1, y1, x2, y2 = box
-    for i in set(np.unique(labels[y1:y2, x1:x2])) - {0}:
-        bx1, by1, bx2, by2 = bbox[i]
-        x1, y1, x2, y2 = min(x1, bx1), min(y1, by1), max(x2, bx2), max(y2, by2)
-    return (x1, y1, x2, y2)
-
-
-
 #dmMaze/comic-text-detector 의 comictextdetector.pt 를 TorchScript 파일 하나로 옮긴 것 (글자 마스크·글자 줄을 내는 부분만. 모델 코드 없이 돈다)
+#12-09 부터 글자 마스크는 RF-DETR 가 낸다. 이 모델은 대사 줄의 기울기(text_angle)에만 쓴다
 #(11-25: onnxruntime 으로 돌리던 onnx 를 바꿈. onnx 는 1.16GB 를 잡고 놓지 않았다 → 토치 16비트는 0.3GB, 창고 비우기로 같이 비워진다. 29쪽 320개: 읽은 글자·색·굵기 전부 같음)
 CTD_MODEL = os.environ.get("CTD_MODEL", "comictextdetector.jit.pt")
 CTD_SIZE = 1024
@@ -433,18 +578,17 @@ def get_ctd():
     return _ctd
 
 
-#상자 찾기·글자 읽기 모델(RF-DETR, CTD, HAYAI, SAM 2.1)을 그래픽카드에서 내린다. 다음에 쓸 때 저절로 다시 올라간다 (합쳐서 4초쯤)
+#상자 찾기·글자 읽기 모델(RF-DETR, CTD, HAYAI)을 그래픽카드에서 내린다. 다음에 쓸 때 저절로 다시 올라간다
 #지우기를 시작할 때 그래픽카드 메모리가 모자라면 부른다 (inpaint.inpaint_lama)
 def unload():
     global _rfdetr, _ctd
     import gc, torch
-    from Process import hayai, sam_mask
-    if _rfdetr is None and _ctd is None and hayai._model is None and sam_mask._model is None:
+    from Process import hayai
+    if _rfdetr is None and _ctd is None and hayai._model is None:
         return
     _rfdetr = _ctd = None
     with hayai._lock:
         hayai._model = hayai._processor = hayai._tokenizer = None
-    sam_mask._model = sam_mask._processor = None   # sam_mask._cache (구해 둔 마스크)는 그대로 둔다: 효과음 렌더가 다시 쓴다
     gc.collect()
     torch.cuda.empty_cache()
 
@@ -484,69 +628,8 @@ def mask_to_text(mask_box):
     return base64.b64encode(buf.getvalue()).decode()
 
 
-#DEF of cutting box (for ocr) by lines
-
 LINE_THRESHOLD = 0.5
 MIN_LINE_AREA = 50       # 이보다 작은 심지는 잡음
-
-
-def thickness(box):
-    return min(box[2] - box[0], box[3] - box[1])
-
-
-#상자가 클떄 상자를 여러개로 쪼개서 돌려주는 함수
-def cut_box(line_map, ink, box): #ink 는 줄 마스크  영역
-    x1, y1, x2, y2 = box
-    box_and_lines = (line_map[y1:y2, x1:x2] >= LINE_THRESHOLD).astype(np.uint8)
-    _, _, st, _ = cv2.connectedComponentsWithStats(box_and_lines)
-    cut_lines = [(int(x), int(y), int(x + w), int(y + h)) for x, y, w, h, a in st[1:] if a >= MIN_LINE_AREA]
-    if not cut_lines:
-        return []
-
-    sub_ink = ink[y1:y2, x1:x2]
-    W, H = x2 - x1, y2 - y1
-    out = []
-    for cx1, cy1, cx2, cy2 in cut_lines:
-        vertical = (cy2 - cy1) > (cx2 - cx1)  #세로 줄이라고 판단
-        thick = (cx2 - cx1) if vertical else (cy2 - cy1)
-        if vertical:
-            lo, hi = 0, W                                   # 가로 한계: 옆 심지와의 중간
-            for ox1, oy1, ox2, oy2 in cut_lines:
-                if (ox1, oy1, ox2, oy2) == (cx1, cy1, cx2, cy2) or oy1 >= cy2 or oy2 <= cy1:
-                    continue
-                if ox2 <= cx1:
-                    lo = max(lo, (ox2 + cx1) // 2)
-                elif ox1 >= cx2:
-                    hi = min(hi, (ox1 + cx2) // 2)
-            win = sub_ink[max(0, cy1 - thick):min(H, cy2 + thick), lo:hi]
-            ox, oy = lo, max(0, cy1 - thick)
-        else:
-            lo, hi = 0, H
-            for ox1, oy1, ox2, oy2 in cut_lines:
-                if (ox1, oy1, ox2, oy2) == (cx1, cy1, cx2, cy2) or ox1 >= cx2 or ox2 <= cx1:
-                    continue
-                if oy2 <= cy1:
-                    lo = max(lo, (oy2 + cy1) // 2)
-                elif oy1 >= cy2:
-                    hi = min(hi, (oy1 + cy2) // 2)
-            win = sub_ink[lo:hi, max(0, cx1 - thick):min(W, cx2 + thick)]
-            ox, oy = max(0, cx1 - thick), lo
-        ys, xs = np.nonzero(win)
-        if xs.size == 0:
-            out.append((x1 + cx1, y1 + cy1, x1 + cx2, y1 + cy2))
-        else:
-            out.append((x1 + ox + int(xs.min()), y1 + oy + int(ys.min()),
-                        x1 + ox + int(xs.max()) + 1, y1 + oy + int(ys.max()) + 1))
-    return out
-
-
-BIG_GLYPH = 80
-
-def glyph_size(ink, box):
-    x1, y1, x2, y2 = box
-    _, _, st, _ = cv2.connectedComponentsWithStats(ink[y1:y2, x1:x2].astype(np.uint8))
-    sizes = [max(w, h) for x, y, w, h, a in st[1:] if a >= 20]
-    return int(np.percentile(sizes, 90)) if sizes else 0
 
 
 #길쭉하지 않은 덩어리·세로 줄은 빼고, 3도 미만은 0 (멀쩡한 대사가 삐뚤어지지 않게)
@@ -585,12 +668,3 @@ def text_angle(line_map, mask, box):
     cum = np.cumsum(np.array(weights)[order])
     a = float(np.array(angles)[order][np.searchsorted(cum, cum[-1] / 2)])
     return round(a, 1) if abs(a) >= 3 else 0
-
-
-def font_size(line_map, ink, box):
-    g = glyph_size(ink, box)
-    if g >= BIG_GLYPH:
-        return g
-    lines = cut_box(line_map, ink, box)
-    t = int(np.median([thickness(l) for l in lines])) if lines else thickness(box)
-    return g if t < g / 2 else t   # 줄 지도가 글자를 놓치고 점(…)만 잡으면 줄이 너무 가늘다 → 글자 덩어리 크기

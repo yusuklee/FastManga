@@ -96,10 +96,9 @@
 
 ## 모델
 
-- 탐지: [Koharu Layout RF-DETR Seg 2XL](https://huggingface.co/mayocream/koharu-layout-rfdetr-seg-2xl-1152)
+- 탐지 · 글자 마스크: [Koharu Layout RF-DETR Seg (1920)](https://huggingface.co/mayocream/koharu-layout-highres)
 - OCR: [HAYAI OCR v2.5](https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2.5-nova), 선택 사항 [PaddleOCR-VL](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.6-GGUF)
-- 글자 마스크: [comic-text-detector](https://github.com/dmMaze/comic-text-detector)
-- 효과음 마스크: [SAM 2.1](https://huggingface.co/facebook/sam2.1-hiera-large)
+- 대사 기울기: [comic-text-detector](https://github.com/dmMaze/comic-text-detector)
 - 지우기: [LaMa (anime-manga-big-lama)](https://github.com/advimman/lama), [FLUX.3 Klein (GGUF)](https://huggingface.co/unsloth/flux-3-image-klein-GGUF)
 - 번역: Gemini flash 모델, Claude (Sonnet / Haiku / Opus), ChatGPT, 또는 llama.cpp로 돌리는 로컬 GGUF 모델
 

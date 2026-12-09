@@ -8,7 +8,7 @@ import { CLAUDE_CODE_MODELS, EFFORTS, type ChatWith, type Effort } from "./setti
 //도구가 도는 동안 CHAT 줄·아래 상태 줄에 보이는 글 (12-03): ~ing...
 const DOING: Record<string, string> = {
   list_pages: "Listing pages", get_page: "Reading", view_page: "Viewing", add_boxes: "Adding boxes to", read_boxes: "Reading boxes on",
-  set_translations: "Translating", set_words: "Fixing source text on", erase: "Erasing", delete_boxes: "Deleting boxes on", link_boxes: "Linking boxes on", reset_page: "Resetting", rotate_boxes: "Rotating boxes on",
+  set_translations: "Translating", set_words: "Fixing source text on", erase: "Erasing", delete_boxes: "Deleting boxes on", link_boxes: "Linking boxes on", reset_page: "Resetting", rotate_boxes: "Rotating boxes on", paint_mask: "Painting mask on", erase_mask: "Erasing mask on", clear_mask: "Clearing mask on", auto_mask: "Masking",
 };
 
 export type ChatSet = { chatWith: ChatWith; chatModel: string; chatCodexModel: string; chatEffort: Effort };

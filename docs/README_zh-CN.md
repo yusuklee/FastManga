@@ -96,10 +96,9 @@
 
 ## 模型
 
-- 检测：[Koharu Layout RF-DETR Seg 2XL](https://huggingface.co/mayocream/koharu-layout-rfdetr-seg-2xl-1152)
+- 检测 · 文字蒙版：[Koharu Layout RF-DETR Seg (1920)](https://huggingface.co/mayocream/koharu-layout-highres)
 - OCR：[HAYAI OCR v2.5](https://huggingface.co/JustANormalTinkerer/hayai-ocr-v2.5-nova)，可选 [PaddleOCR-VL](https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.6-GGUF)
-- 文字蒙版：[comic-text-detector](https://github.com/dmMaze/comic-text-detector)
-- 拟声词蒙版：[SAM 2.1](https://huggingface.co/facebook/sam2.1-hiera-large)
+- 台词倾斜角度：[comic-text-detector](https://github.com/dmMaze/comic-text-detector)
 - 去字：[LaMa (anime-manga-big-lama)](https://github.com/advimman/lama)，[FLUX.3 Klein (GGUF)](https://huggingface.co/unsloth/flux-3-image-klein-GGUF)
 - 翻译：Gemini flash 系列、Claude（Sonnet / Haiku / Opus）、ChatGPT，或通过 llama.cpp 运行的本地 GGUF 模型
 

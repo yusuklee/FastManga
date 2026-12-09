@@ -43,7 +43,11 @@ export type Content = {
   wiped?: boolean; //Erase 버튼으로 지운 상자 (12-03). Delete 하면 그 자리를 원본으로 되돌린다 (마스크가 없어도)
   angle?: number; //원본 줄의 기울기(도, 시계 방향 +). 렌더 때 이만큼 돌려서 찍는다
   user?: boolean; //＋ 로 직접 그린 상자. DETECT 를 다시 해도 남는다
-  letter?: boolean; //mask 가 SAM 2.1 이 준 글자 모양 그대로다 (직접 그린 효과음 상자). 효과음 렌더가 이 마스크로 잰다
+  letter?: boolean; //mask 가 글자 모양 그대로다 (효과음, RF-DETR 마스크). 효과음 렌더가 이 마스크로 잰다
+  grow?: number; //지울 때 마스크를 넓히는 반경(px, 원). 읽을 때 백엔드가 글자 크기의 비율로 정한다 (대사 40% · 효과음 20%, 12-09)
+  wand?: boolean; //mask 를 에이전트가 칠했다 (CHAT 의 paint_mask, 12-09). 다시 읽을 때 이 마스크를 그대로 보낸다 (RF-DETR 마스크로 바꾸지 않게)
+  mask_kind?: string; //"text" = 앱이 RF-DETR 대사 후보로 만든 마스크 (Agent detect). 지울 때 40% 넓힌다. 다시 읽을 때 같이 보낸다
+  unread?: boolean; //아직 안 읽은 상자에 에이전트가 마스크만 칠해 두었다. PROCESS · Render 는 마스크 없는 상자처럼 읽는다 (읽으면 사라진다)
   group?: number; //사용자가 이은 상자 묶음 번호. 떨어진 글자를 한 단어로 읽고 번역한다
   order?: number; //묶음 안 순서 (1 부터). 이 순서대로 이어 붙여 읽는다
   groupText?: string; //묶음 전체 번역문 (첫 상자에만). 이걸 글자 수대로 나눠 각 상자 translated 에 넣는다
@@ -93,6 +97,8 @@ const normalizeSettings = (saved: Partial<AppSettings>): AppSettings => {
   const renderCodex = codexSet(saved.renderCodex);
   const codexHost: CodexHost = { model: typeof saved.codexHost?.model === "string" && saved.codexHost.model ? saved.codexHost.model : "gpt-6.2-sol", effort: oneOf(saved.codexHost?.effort, RENDER_EFFORTS, "high") };
   const eraseWith: EraseModel = oneOf(saved.eraseWith, ["lama", "flux"] as const, "flux");   //예전에 고른 Codex 는 FLUX 로
+  const th = (v: unknown, base: number) => (Number(v) >= 0.1 && Number(v) <= 0.95 ? Number(v) : base);   //탐지 문턱값 (설정 창 Thresholds, 12-09)
+  const thresholds = { text: th(saved.thresholds?.text, DEFAULT_SETTINGS.thresholds.text), sfx: th(saved.thresholds?.sfx, DEFAULT_SETTINGS.thresholds.sfx) };
   const pagesPerCall = Number(saved.pagesPerCall) >= 1 ? Math.round(Number(saved.pagesPerCall)) : PAGES_PER_CALL;   //예전의 "요청 수" 설정은 버리고 기본값으로
   const claudeModel = PROVIDERS.claude.models.includes(saved.claudeModel ?? "") ? saved.claudeModel! : DEFAULT_SETTINGS.claudeModel;
   const via = saved.via === "claudecode" || saved.via === "codex" ? saved.via : "api";
@@ -101,7 +107,7 @@ const normalizeSettings = (saved: Partial<AppSettings>): AppSettings => {
   const theme = oneOf(saved.theme, ["light", "dark"] as const, "dark");
   const chatWith = oneOf(saved.chatWith, ["claudecode", "codex"] as const, "claudecode"), chatCodexModel = typeof saved.chatCodexModel === "string" ? saved.chatCodexModel : "";
   const { findWith: _w, findModel: _m, findEffort: _e, inpaintBy: _i, eraseCodex: _ec, agentMask: _am, ...rest } = saved as Partial<AppSettings> & { findWith?: unknown; findModel?: unknown; findEffort?: unknown; inpaintBy?: unknown; eraseCodex?: unknown; agentMask?: unknown };   //없앤 설정(Find missed · Auto detect · 크기별 지우기 모델 · Erase 의 Codex)은 저장 파일에서도 뺀다
-  return { ...DEFAULT_SETTINGS, ...rest, theme, chatWith, chatCodexModel, via, provider, localModel, ocr, inpaintWith, brushWith, renderBy, renderFont, pagesPerCall, eraseWith, renderWith, renderCodex, codexHost, claudeModel, claudeCodeModel, chatModel, chatEffort };
+  return { ...DEFAULT_SETTINGS, ...rest, theme, chatWith, chatCodexModel, via, provider, localModel, ocr, inpaintWith, brushWith, renderBy, renderFont, pagesPerCall, thresholds, eraseWith, renderWith, renderCodex, codexHost, claudeModel, claudeCodeModel, chatModel, chatEffort };
 };
 
 type PageContents = { [page: string]: Content[] };
@@ -129,12 +135,16 @@ const post_image = async (path: string, page: string, contents?: Content[], extr
 //src: 지울 바탕 이미지 (기본은 원본 페이지)
 //model: 지우는 모델 (설정의 Inpainting model. lama 또는 flux)
 //tile: 조각의 최대 한 변 (안 주면 모델 기본값)
+//지우기·되돌리기에 보내는 상자 값. 마스크가 없는 상자는 백엔드가 user · sfx · agent · word 로 읽기 단계와 같은 마스크를 만든다 (12-09)
+const eraseKeys = ({ pos, pos_rot, mask_area, mask, grow, bubble_area, bubble_mask, user, sfx, agent, word }: Partial<Content>) => ({ pos, pos_rot, mask_area, mask, grow, bubble_area, bubble_mask, ...(!mask && { user, sfx, ...(agent && { agent, word }) }) });
 const post_inpaint = async (path: string, page: string, contents: Content[], src = page, model = "lama", tile?: number) => {
   const form = new FormData();
   form.append("model", model);
   if (tile) form.append("tile", String(tile));
   form.append("file", await (await fetch(src)).blob(), "image.png");
-  form.append("contents", JSON.stringify(contents.map(({ pos, pos_rot, mask_area, mask, bubble_area, bubble_mask }) => ({ pos, pos_rot, mask_area, mask, bubble_area, bubble_mask }))));
+  //마스크 없는 상자 (PROCESS 전에 Erase 한 상자, 12-09): 백엔드가 원본에서 글자 마스크를 만든다 → 지울 바탕이 원본이 아니면 원본도 같이 보낸다
+  if (src !== page && contents.some((c) => !c.mask)) form.append("original", await (await fetch(page)).blob(), "original.png");
+  form.append("contents", JSON.stringify(contents.map(eraseKeys)));
   const r = await fetch(`${API}/${path}`, { method: "POST", body: form });
   if (!r.ok) {   //백엔드가 이유(detail)를 보냈으면 그 글만 (12-03, Codex 거절 등)
     const t = await r.text();
@@ -153,7 +163,7 @@ const post_letter = async (jobs: [string, Content[], string | undefined][], code
   for (const [k, [page, contents, censor]] of jobs.entries()) {
     form.append("file", await (await fetch(page)).blob(), "image.png");
     if (censor) form.append("censor", await (await fetch(censor)).blob(), `${k}.png`);   //검열 붓 자리 (12-03). 파일 이름 = 쪽 순번
-    form.append("contents", JSON.stringify(contents.map((c) => ({ id: c.id, pos: c.pos, pos_rot: c.pos_rot, mask_area: c.mask_area, mask: c.mask, word: c.word, translated: c.translated, group: c.group, dir: c.dir, rotate: c.rotate_set,
+    form.append("contents", JSON.stringify(contents.map((c) => ({ id: c.id, pos: c.pos, pos_rot: c.pos_rot, mask_area: c.mask_area, mask: c.mask, grow: c.grow, word: c.word, translated: c.translated, group: c.group, dir: c.dir, rotate: c.rotate_set,
       color: c.color_set || c.look?.color || c.color, stroke: typeof c.stroke_set === "string" ? c.stroke_set : c.stroke ?? undefined }))));
   }
   const r = await fetch(`${API}/codex_letter`, { method: "POST", body: form });
@@ -222,14 +232,8 @@ const applyTranslations = (contents: Content[], tr: (c: Content) => string | und
 //a 가 b 안에 대부분(60% 넘게) 들어가는가
 const inside = (a: area, b: area) => Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])) * Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1])) > 0.6 * (a[2] - a[0]) * (a[3] - a[1]);
 const sfxTargets = (contents: Content[]) => contents.filter((c) => c.sfx && c.translated?.trim());
-const nonSfx = (contents: Content[]) => {
-  const sfx = sfxTargets(contents).filter((s) => !s.user);   //사용자가 그린 효과음 상자는 탐지 중복이 아니니 그 안의 대사를 빼지 않는다
-  const area = (b: area) => Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]);
-  return contents.filter((c) => !c.sfx && !sfx.some((s) => {
-    const ov = Math.max(0, Math.min(c.pos[2], s.pos[2]) - Math.max(c.pos[0], s.pos[0])) * Math.max(0, Math.min(c.pos[3], s.pos[3]) - Math.max(c.pos[1], s.pos[1]));
-    return ov > 0.4 * Math.max(1, Math.min(area(c.pos), area(s.pos)));
-  }));
-};
+//대사만 (효과음은 sfx.ts 가 그린다). 겹친 상자는 탐지 때 정리한다 (detect_ocr.rf_clean, 12-09)
+const nonSfx = (contents: Content[]) => contents.filter((c) => !c.sfx);
 //원본 페이지 + 지운 이미지를 같이 보내고 PNG 를 받는다 (효과음 그리기, 원상복구)
 const post_pair = async (path: string, page: string, erased: string, contents: Partial<Content>[]) => {
   const form = new FormData();
@@ -240,7 +244,7 @@ const post_pair = async (path: string, page: string, erased: string, contents: P
   if (!r.ok) throw new Error(`${r.status} ${(await r.text()).slice(0, 300)}`);
   return URL.createObjectURL(await r.blob());
 };
-//효과음 상자마다 원본에서 잰 값 (글자색·회전·늘이기·글자 크기·중복 상자). 화면이 이 값으로 효과음을 그린다 (sfx.ts, 11-28)
+//효과음 상자마다 원본에서 잰 값 (글자색·회전·늘이기·글자 크기). 화면이 이 값으로 효과음을 그린다 (sfx.ts, 11-28)
 const post_measure = async (page: string, erased: string, contents: Content[]) => {
   const form = new FormData();
   form.append("file", await (await fetch(page)).blob(), "image.png");
@@ -322,7 +326,8 @@ export function Project({
   //보기: page = 화면 맞춤(기본, 위쪽 ↔ fit), width = 너비 맞춤(위쪽 ↕ fit), zoom = 보기 조절(그림 칸 오른쪽 아래 버튼의 − · +, Ctrl+휠)로 정한 배율 (12-02)
   type Fit = "page" | "width" | "zoom";
   const [fit, setFit] = useState<Fit>("page");
-  const [showBoxes, setShowBoxes] = useState(false);   //그림 위에 탐지 상자를 모두 보인다 (12-03, 오른쪽 위 눈 버튼)
+  const [showOpen, setShowOpen] = useState(false);   //오른쪽 위 눈 버튼을 눌러 상자 · 마스크 버튼을 펼쳤다 (12-09. 저장 안 함)
+  const [showKind, setShowKind] = useState({ box: false, mask: false });   //그림 위에 탐지 상자 · 글자 마스크를 보인다. 처음엔 둘 다 꺼짐
   const [zoom, setZoom] = useState(1);        //fit 이 zoom 일 때: 그림 1px 이 화면에서 몇 px 인가
   const [shownScale, setShownScale] = useState(0);   //지금 보이는 배율 (버튼에 % 로 보여 준다)
   const [viewMenu, setViewMenu] = useState(false);
@@ -580,7 +585,7 @@ const handle_detect = async (page=selectedPage!)=>{
 
   const w = detectWhat.current;
   const classes = [w.text && "text", w.sfx && "onomatopoeia"].filter(Boolean).join(",") || "text";
-  const found:Content[] = await post_image("detect",page,undefined,{ classes });
+  const found:Content[] = await post_image("detect",page,undefined,{ classes, th: `${settings.thresholds.text},${settings.thresholds.sfx}` });
   const mine = (pageContents[page] ?? []).filter((c) => c.user);
   //사용자가 그린 상자가 이긴다: 같은 종류(대사/효과음)의 사용자 상자 안에 대부분 들어가는 탐지 상자는 버린다
   //(종류가 다르면 남긴다. 큰 효과음 상자 안의 말풍선 대사 등)
@@ -593,14 +598,14 @@ const handle_detect = async (page=selectedPage!)=>{
 
 //OCR: 페이지의 상자 전부(탐지 + ＋)를 읽는다. 원문·지우기 마스크·글자 크기·색·기울기가 채워진다
 //boxes 만 읽어서 돌려준다 (화면에는 안 넣음). 손으로 정한 서식(글자색·테두리·폰트·크기)은 다시 읽어도 남긴다 (11-27)
-//Agent detect 한 상자 (12-03): OCR 은 안 하고(에이전트가 읽은 원문을 보낸다) 마스크(효과음 = SAM 2.1)·색·크기만 다른 상자처럼 잰다. 번역은 그대로 둔다
+//Agent detect 한 상자 (12-03): OCR 은 안 하고(에이전트가 읽은 원문을 보낸다) 마스크(RF-DETR)·색·크기만 다른 상자처럼 잰다. 번역은 그대로 둔다
 const read_boxes = async (page: string, all: Content[]) => {
   const agent = new Map(all.filter((c) => c.agent && c.word).map((c) => [c.id, c]));
   const res = await read_ocr(page, all);
   return res.map((c) => { const a = agent.get(c.id); return a ? { ...c, word: a.word, translated: a.translated, agent: true, ...(a.hold && { hold: true }) } : c; });
 };
 const read_ocr = async (page: string, boxes: Content[]) => {
-  const res: Content[] = await post_image("ocr", page, boxes.map(({ id, pos, pos_rot, bubble, bubble_area, bubble_mask, user, sfx, group, order, agent, word }) => ({ id, pos, pos_rot, bubble, bubble_area, bubble_mask, user, sfx, group, order, ...(agent && { agent, word }) })) as Content[], { ocr: settings.ocr });
+  const res: Content[] = await post_image("ocr", page, boxes.map(({ id, pos, pos_rot, bubble, bubble_area, bubble_mask, user, sfx, group, order, agent, word, wand, mask, mask_area, mask_kind }) => ({ id, pos, pos_rot, bubble, bubble_area, bubble_mask, user, sfx, group, order, ...(agent && { agent, word }), ...(wand && mask && { wand, mask, mask_area, mask_kind }) })) as Content[], { ocr: settings.ocr, th: `${settings.thresholds.text},${settings.thresholds.sfx}` });
   const style = new Map(boxes.map(({ id, color_set, stroke_set, edge_set, font, size, move }) => [id, { ...(color_set !== undefined && { color_set }), ...(stroke_set !== undefined && { stroke_set }), ...(edge_set !== undefined && { edge_set }), ...(font !== undefined && { font }), ...(size !== undefined && { size }), ...(move !== undefined && { move }) }]));
   return res.map((c) => ({ ...c, ...style.get(c.id) }));
 };
@@ -753,8 +758,8 @@ const setErased = (page: string, image: string) => {
     for (const [page_num ,page ] of targets.entries()){
         const prev = pageContents[page];
         const sameKind = !detectWhat.current.sfx || !!prev?.some((c) => c.sfx);   //효과음을 켰는데 전에 효과음 없이 찾았으면 새로 찾는다
-        const regroup = new Set((prev ?? []).filter((c) => !c.mask && c.group != null).map((c) => c.group));
-        const unread = (prev ?? []).filter((c) => !c.mask || (c.group != null && regroup.has(c.group)));   //아직 안 읽은 상자 (새로 그렸거나 잇기를 바꾼 것). 묶음은 통째로
+        const regroup = new Set((prev ?? []).filter((c) => (!c.mask || c.unread) && c.group != null).map((c) => c.group));
+        const unread = (prev ?? []).filter((c) => !c.mask || c.unread || (c.group != null && regroup.has(c.group)));   //아직 안 읽은 상자 (새로 그렸거나 잇기를 바꾼 것). 묶음은 통째로
         //전에 찾은 상자를 다시 쓴다
         if (prev?.length && !unread.length && sameKind) {
             detected[page] = prev;
@@ -943,7 +948,7 @@ const setErased = (page: string, image: string) => {
       const erased = inpaintedImgs[page];
       if (erased) {
         await prepareModels();   //앱을 켠 뒤 처음이면 모델을 먼저 올린다 (안 하면 409 "AI models are not installed yet", 12-03)
-        setErased(page, await post_pair("restore", page, erased, [{ pos: c.pos, mask_area: c.mask_area, mask: c.mask }]));
+        setErased(page, await post_pair("restore", page, erased, [eraseKeys(c)]));
       }
       removeBox(id);
     } catch (e) { setProgress(`Restore error: ${(e as Error).message}`); }
@@ -972,7 +977,7 @@ const setErased = (page: string, image: string) => {
       if (model === "flux") await prepareFlux();
       for (const [i, c] of boxes.entries()) {
         setProgress(`Erasing ${i + 1}/${boxes.length}...`);
-        const restored = await post_pair("restore", page, erased, [{ pos: c.pos, mask_area: c.mask_area, mask: c.mask }]);
+        const restored = await post_pair("restore", page, erased, [eraseKeys(c)]);
         const image = await post_inpaint(inpaintModel, page, [c], restored, model, model === "flux" ? 2048 : undefined);
         URL.revokeObjectURL(restored);
         setErased(page, image);
@@ -1535,12 +1540,12 @@ const setErased = (page: string, image: string) => {
     }
     if (!page) return;
     if (!inpaintedImgs[page]) return setProgress("Erase first: press Erase, then Render");   //지운 그림이 없으면 그리지 않는다 (12-03 사용자 결정, Font 만. Codex 는 지우기·그리기를 한 번에 한다)
-    //PROCESS 를 안 거친 상자 (12-03, Agent detect 등 마스크 없는 상자): PROCESS 와 같은 단계로 먼저 잰다 = 마스크(효과음 SAM 2.1)·색·글자 크기 (원문은 다시 안 읽음)
+    //PROCESS 를 안 거친 상자 (12-03, Agent detect 등 마스크 없는 상자): PROCESS 와 같은 단계로 먼저 잰다 = 마스크(RF-DETR)·색·글자 크기 (원문은 다시 안 읽음)
     //→ 효과음 모양(look)을 잰 뒤 그린다 (지운 그림이 없으면 원본으로 잰다). hold(아직 안 그림)를 뗀다
     const fresh = (c: Content) => ({ ...c, font: undefined, art: undefined, hold: undefined });
     const go = async () => {
       let cs = (pageContents[page] ?? []).map((c) => (ids.includes(c.id) ? fresh(c) : c));
-      const unread = cs.filter((c) => ids.includes(c.id) && !c.mask && c.word?.trim());   //마스크 없는 상자 = 아직 안 잰 상자
+      const unread = cs.filter((c) => ids.includes(c.id) && (!c.mask || c.unread) && c.word?.trim());   //마스크 없는 상자(또는 에이전트가 마스크만 칠해 둔 상자) = 아직 안 잰 상자
       if (unread.length) {
         setProgress(`Measuring ${unread.length}...`);
         await prepareModels();
@@ -1765,8 +1770,8 @@ const setErased = (page: string, image: string) => {
                       </svg>
                     );
                   })()}
-                  {/* 탐지 상자 보기 (12-03, 그림 칸 오른쪽 위 눈 버튼): 이 쪽의 탐지 상자를 모두 주황 테두리와 번호로. 누를 수는 없다 */}
-                  {imgSize[0] > 0 && showBoxes && (
+                  {/* 탐지 상자 보기 (12-03, 눈 버튼 옆 상자 버튼): 이 쪽의 탐지 상자를 모두 주황 테두리와 번호로. 누를 수는 없다 */}
+                  {imgSize[0] > 0 && showOpen && showKind.box && (
                     <svg data-shown-boxes className="pointer-events-none absolute inset-0 z-10 h-full w-full overflow-visible" viewBox={`0 0 ${imgSize[0]} ${imgSize[1]}`} preserveAspectRatio="none">
                       {(curContents ?? []).map((c) => (
                         <g key={c.id} data-shown-box={c.id} transform={rotOf(c)}>
@@ -1774,6 +1779,22 @@ const setErased = (page: string, image: string) => {
                           {boxNo(c, "#f97316")}
                         </g>
                       ))}
+                    </svg>
+                  )}
+                  {/* 마스크 보기 (12-09, 눈 버튼 옆 마스크 버튼): 이 쪽 상자의 글자 마스크를 분홍으로 얹는다. 마스크 그림(흰색 = 글자)을 SVG 마스크로 쓴다 */}
+                  {imgSize[0] > 0 && showOpen && showKind.mask && (
+                    <svg data-shown-masks className="pointer-events-none absolute inset-0 z-10 h-full w-full" viewBox={`0 0 ${imgSize[0]} ${imgSize[1]}`} preserveAspectRatio="none">
+                      {(curContents ?? []).filter((c) => c.mask && c.mask_area).map((c) => {
+                        const [x, y, w, h] = [c.mask_area![0], c.mask_area![1], c.mask_area![2] - c.mask_area![0], c.mask_area![3] - c.mask_area![1]];
+                        return (
+                          <g key={c.id} data-shown-mask={c.id}>
+                            <mask id={`shown-mask-${c.id}`} maskUnits="userSpaceOnUse" x={x} y={y} width={w} height={h}>
+                              <image href={`data:image/png;base64,${c.mask}`} x={x} y={y} width={w} height={h} preserveAspectRatio="none" />
+                            </mask>
+                            <rect x={x} y={y} width={w} height={h} fill="#ff00ff" fillOpacity={0.6} mask={`url(#shown-mask-${c.id})`} />
+                          </g>
+                        );
+                      })}
                     </svg>
                   )}
                   {imgSize[0] > 0 && (curContents ?? []).some((c) => c.user && !c.word && !c.translated) && (
@@ -1987,14 +2008,25 @@ const setErased = (page: string, image: string) => {
                </label>
              )}
            </div>
-           {/* 탐지 상자 보기 버튼 (12-03, 그림 칸 오른쪽 위 = TEXT 탭 바로 왼쪽): 누르면 이 쪽의 탐지 상자를 모두 보이고, 다시 누르면 숨긴다 */}
-           <button type="button" data-show-boxes-button className={`absolute right-3 top-2 z-20 flex h-8 w-8 items-center justify-center rounded-lg border shadow-sm backdrop-blur hover:bg-muted ${showBoxes ? "bg-primary text-primary-foreground hover:bg-primary/90" : "bg-background/90"}`}
-             onClick={() => setShowBoxes(!showBoxes)} title={translator(settings.ui)(showBoxes ? "Hide detection boxes" : "Show detection boxes")}>
-             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-               <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" /><circle cx="12" cy="12" r="3" />
-               {!showBoxes && <path d="M4 4l16 16" />}
-             </svg>
-           </button>
+           {/* 보기 버튼 (12-03 · 12-09, 그림 칸 오른쪽 위 = TEXT 탭 바로 왼쪽): 눈을 누르면 그 아래에 상자 · 마스크 버튼이 뜬다. 처음엔 둘 다 꺼짐(빗금), 누르면 이 쪽의 탐지 상자 · 글자 마스크를 보인다 */}
+           <div className="absolute right-3 top-2 z-20 flex flex-col gap-1">
+             <button type="button" data-show-boxes-button className={`flex h-8 w-8 items-center justify-center rounded-lg border shadow-sm backdrop-blur hover:bg-muted ${showOpen ? "bg-primary text-primary-foreground hover:bg-primary/90" : "bg-background/90"}`}
+               onClick={() => setShowOpen(!showOpen)} title={translator(settings.ui)("Show boxes / masks")}>
+               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                 <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" /><circle cx="12" cy="12" r="3" />
+                 {!showOpen && <path d="M4 4l16 16" />}
+               </svg>
+             </button>
+             {showOpen && ((["box", "mask"] as const).map((k) => (
+               <button key={k} type="button" data-show-kind={k} data-on={showKind[k] ? "1" : "0"} className={`flex h-8 w-8 items-center justify-center rounded-lg border shadow-sm backdrop-blur hover:bg-muted ${showKind[k] ? "bg-primary text-primary-foreground hover:bg-primary/90" : "bg-background/90"}`}
+                 onClick={() => setShowKind({ ...showKind, [k]: !showKind[k] })} title={translator(settings.ui)(k === "box" ? (showKind.box ? "Hide detection boxes" : "Show detection boxes") : showKind.mask ? "Hide masks" : "Show masks")}>
+                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                   {k === "box" ? <rect x="4" y="5" width="16" height="14" rx="1" /> : <path d="M7 6h10v4h-3v9h-4v-9H7z" fill="currentColor" fillOpacity="0.45" />}
+                   {!showKind[k] && <path d="M4 4l16 16" />}
+                 </svg>
+               </button>
+             )))}
+           </div>
            {/* 보기 조절 (12-02, 그림 칸 오른쪽 아래): 지금 배율. 누르면 − · + 가 뜬다. Ctrl+휠 = 확대·축소, Ctrl+0 = 화면 맞춤. 맞춤 방식 목록은 넣었다가 뺐다 */}
            <div data-view-control className="absolute bottom-5 right-5 z-20 text-xs">
              {viewMenu && (

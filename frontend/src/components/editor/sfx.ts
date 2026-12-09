@@ -4,7 +4,7 @@ import type { CharStyle, Content } from "../../Project";
 import type { Warp } from "./warpdialog";
 import { artOf, contrast, rotBounds, type Frame } from "./render";
 
-//백엔드 /sfx_measure 가 잰 값. keep = 그릴 상자 (중복 상자·글자를 못 잰 상자는 false), color = 글자색, tilt = 회전(도, 반시계 +), stretch = 늘이기(세로/가로),
+//백엔드 /sfx_measure 가 잰 값. keep = 그릴 상자 (글자를 못 잰 상자는 false), color = 글자색, tilt = 회전(도, 반시계 +), stretch = 늘이기(세로/가로),
 //cap = 원본 글자 크기(px), rect = 글자 마스크를 감싸는 직사각형 [가운데 x, 가운데 y, 가로, 세로] (사람이 그린 상자만), area = 글자 넓이 (이은 상자의 폰트), k = 잴 때의 상자 (바뀌면 다시 잰다)
 export type Look = { keep: boolean; color?: string; tilt?: number; stretch?: number; cap?: number; rect?: number[] | null; area?: number; k?: string };
 

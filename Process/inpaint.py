@@ -19,6 +19,11 @@ TOL = 12        # 바탕색과 이만큼 안에서 다르면 같은 색
 FLAT = 0.95     # 바탕의 이 비율 이상이 같은 색이면 단색 말풍선
 
 
+def disk(r):
+    yy, xx = np.ogrid[-r:r + 1, -r:r + 1]
+    return (xx * xx + yy * yy <= r * r).astype(np.uint8)
+
+
 def decode(text):
     return np.array(Image.open(io.BytesIO(base64.b64decode(text))).convert("L")) > 127
 
@@ -29,25 +34,43 @@ def box_masks(image, contents):
     for c in contents:
         deg = rotbox.rot(c)   # 돌린 상자 (12-03): 마스크가 없으면 돌린 상자 안 전체, 넓힌 마스크도 돌린 상자 밖으로는 안 나가게 (옆 상자의 글자를 지우지 않게)
         x1, y1, x2, y2 = map(int, c.get("mask_area") or (rotbox.bbox(c["pos"], deg, W, H) if deg else c["pos"]))
-        r = int(np.clip(round(min(x2 - x1, y2 - y1) * FONT_RATIO), MIN_R, MAX_R))
+        #넓히기 (12-09 사용자 결정): 읽을 때 정한 반경 grow(글자 크기의 40% · 효과음 20%, detect_ocr.GROW)가 있으면 그만큼 원으로
+        #없으면(붓·예전 프로젝트) 예전처럼 네모로 2~8px. 상자 전체를 지우는 상자(마스크가 없거나, 후보가 없어 전부 칠한 마스크)는 넓히지 않는다 (12-09 사용자 결정)
+        k = decode(c["mask"]) if c.get("mask") else None
+        grow = int(c["grow"]) if c.get("grow") and k is not None else 0
+        whole = k is None or (not grow and bool(k.all()))
+        r = 0 if whole else grow or int(np.clip(round(min(x2 - x1, y2 - y1) * FONT_RATIO), MIN_R, MAX_R))
         ex1, ey1, ex2, ey2 = max(0, x1 - r), max(0, y1 - r), min(W, x2 + r), min(H, y2 + r)
         page = np.zeros((H, W), np.uint8)
         inside = rotbox.inside(c["pos"], deg, H, W) if deg else None
-        if c.get("mask"):
-            page[y1:y2, x1:x2] = decode(c["mask"])
+        if k is not None:
+            page[y1:y2, x1:x2] = k
         elif deg:
             page[inside] = 1
         else:
             page[y1:y2, x1:x2] = 1
-        m = cv2.dilate(page[ey1:ey2, ex1:ex2], square(r)) > 0
+        m = cv2.dilate(page[ey1:ey2, ex1:ex2], disk(r) if grow else square(r)) > 0
         if deg:
             m &= inside[ey1:ey2, ex1:ex2]
         out.append(((ex1, ey1, ex2, ey2), m))
     return out
 
 
+#마스크 없는 상자 (PROCESS 전에 Erase 한 상자, 12-09): 읽기 단계와 같은 셈(detect_ocr.ocr_boxes)으로 글자 마스크와 넓힐 반경을 만든다
+#원본 그림에서 잰다 → 나중에 PROCESS 가 읽을 때·Delete 로 되돌릴 때와 같은 마스크가 나온다. 후보가 없으면 예전처럼 상자 전체
+def fill(original, contents):
+    todo = [k for k, c in enumerate(contents) if not c.get("mask")]
+    if not todo:
+        return contents
+    from Process import detect_ocr
+    send = [{**{key: contents[k][key] for key in ("pos", "pos_rot", "user", "sfx", "agent", "word") if contents[k].get(key) is not None}, "id": k} for k in todo]
+    got = {line["id"]: line for line in detect_ocr.ocr_boxes(original, send)}
+    return [{**c, **{key: got[k][key] for key in ("mask_area", "mask", "grow") if key in got[k]}} if k in got else c for k, c in enumerate(contents)]
+
+
 #상자가 지운 자리(지울 때와 같은 마스크)만 원본 픽셀로 되돌린다
 def restore(original, erased, contents):
+    contents = fill(original, contents)
     org, arr = np.array(original.convert("RGB")), np.array(erased.convert("RGB"))
     for (x1, y1, x2, y2), m in box_masks(original, contents):
         arr[y1:y2, x1:x2][m] = org[y1:y2, x1:x2][m]
@@ -139,7 +162,10 @@ def codex_crop(image, c, hide=None):
 
 
 #model: "lama" 또는 "flux" (FLUX.3 Klein, Process/flux.py). 흐름은 같고 조각을 지우는 모델만 다르다 (11-27). 지우기에는 Codex 를 안 쓴다 (12-03 사용자 결정)
-def inpaint_lama(image, contents, tile=None, model="lama"):
+#original: 원본 쪽 그림. 주면 마스크 없는 상자의 글자 마스크를 원본에서 만든다 (fill). 안 주면 그런 상자는 상자 전체
+def inpaint_lama(image, contents, tile=None, model="lama", original=None):
+    if original is not None:
+        contents = fill(original, contents)
     use_flux = model == "flux"
     if use_flux:
         from Process import flux

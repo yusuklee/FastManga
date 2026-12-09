@@ -37,6 +37,7 @@ export type AppSettings = {
   source: Lang; target: Lang; pagesPerCall: number; ocr: OcrModel; ui: UiLang;   //pagesPerCall: 번역 요청 한 번에 보내는 쪽 수   //ui: 설정 창의 화면 언어
   theme: "light" | "dark";   //화면 모드 (12-02): light = 화이트 모드, dark = 블랙 모드(12-03 부터 기본). html 에 dark 클래스를 붙여 index.css 의 색 묶음을 바꾼다
   //효과음 글자 크기(큰·작은)마다 고른다 (12-01). renderBy = 효과음을 그리는 방식, renderFont = 그 크기의 효과음 폰트 (비면 언어 기본값. 효과음 폰트가 Auto 일 때 쓴다)
+  thresholds: { text: number; sfx: number };   //탐지 문턱값: 대사 · 효과음 (설정 창 Models 탭 Thresholds, 12-09)
   inpaintWith: InpaintModel; brushWith: InpaintModel;   //지우기 모델 하나 (12-03, 큰·작은 글씨로 나누던 것을 합침) · 지우기 붓의 모델 (붓 옆에서 고른다)
   renderBy: Record<SizeClass, RenderMethod>; renderFont: Record<SizeClass, string>;
   eraseWith: EraseModel;   //TEXT 칸의 Erase 버튼이 쓰는 모델. 버튼 옆 톱니바퀴로 고른다
@@ -119,7 +120,7 @@ export const LOCAL_MODELS: { id: string; name: string; size: string }[] = [
 
 export const PAGES_PER_CALL = 30;   //번역 요청 한 번에 보내는 쪽 수의 기본값
 export const DEFAULT_SETTINGS: AppSettings = {
-  source: "Japanese", target: "Korean", pagesPerCall: PAGES_PER_CALL, ocr: "hayai", ui: defaultUi(), theme: "dark",
+  source: "Japanese", target: "Korean", pagesPerCall: PAGES_PER_CALL, ocr: "hayai", ui: defaultUi(), theme: "dark", thresholds: { text: 0.25, sfx: 0.4 },
   inpaintWith: "lama", brushWith: "lama", renderBy: { large: "font", small: "font" }, renderFont: { large: "", small: "" }, eraseWith: "flux", renderWith: "font", renderCodex: { image: "gpt-image-2.6-flare", quality: "auto" }, codexHost: { model: "gpt-6.2-sol", effort: "high" },
   chatWith: "claudecode", chatModel: "sonnet", chatCodexModel: "", chatEffort: "low",
   via: "api", claudeCodeModel: "sonnet", codexModel: "", codexEffort: "medium",
@@ -276,6 +277,17 @@ function Section({ title, hint, children }: { title: string; hint?: string; chil
       {hint && <p className="mt-0.5 text-[11px] text-muted-foreground">{hint}</p>}
       <div className="mt-3">{children}</div>
     </section>
+  );
+}
+
+//문턱값 칸 (0.1 ~ 0.95): 치는 동안은 그대로 두고 맞는 값일 때만 설정에 넣는다. 칸을 벗어나면 설정 값으로 되돌린다
+function ThInput({ name, value, onChange }: { name: string; value: number; onChange: (v: number) => void }) {
+  const [str, setStr] = useState(String(value));
+  useEffect(() => setStr(String(value)), [value]);
+  return (
+    <input data-threshold={name} className={`${selectCls} w-20 text-right`} type="number" min={0.1} max={0.95} step={0.05} value={str}
+      onChange={(e) => { setStr(e.target.value); const v = Number(e.target.value); if (v >= 0.1 && v <= 0.95) onChange(v); }}
+      onBlur={() => setStr(String(value))} />
   );
 }
 
@@ -473,6 +485,10 @@ export const SettingsDialog = memo(function SettingsDialog({
                     <option value="paddle">PaddleOCR</option>
                     <option value="hayai">HAYAI OCR</option>
                   </select>
+                </Section>
+                <Section title={t("Thresholds")}>
+                  <Row label={t("Text")}><ThInput name="text" value={settings.thresholds.text} onChange={(text) => set({ thresholds: { ...settings.thresholds, text } })} /></Row>
+                  <Row label={t("Sound effects")}><ThInput name="sfx" value={settings.thresholds.sfx} onChange={(sfx) => set({ thresholds: { ...settings.thresholds, sfx } })} /></Row>
                 </Section>
                 <Section title={t("Inpainting model")}>
                   <select data-inpaint-with className={`${selectCls} w-64`} value={settings.inpaintWith} onChange={(e) => set({ inpaintWith: e.target.value as InpaintModel })}>
