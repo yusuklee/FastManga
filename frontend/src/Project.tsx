@@ -40,6 +40,7 @@ export type Content = {
   agent?: boolean; //Agent detect 로 에이전트가 원문을 넣은 안 읽은 상자 (12-02): OCR 하지 않고, 마스크 없이 상자 전체를 지운다
   hold?: boolean; //Agent detect 로 원문·번역만 채우고 아직 안 그린 상자. PROCESS 나 Render 를 누르면 뗀다 (Erase 는 지우기만)
   size0?: number | null; //손잡이를 처음 쓰기 전의 글자 크기 (12-03, null = 자동). Unmove 가 이 값으로 되돌린다
+  unerased?: boolean; //읽었지만 아직 안 지운 상자 (12-10): CHAT 이 넣거나 읽은 상자, Agent detect 상자. PROCESS 가 이 상자를 더 지우고, 지우면 뗀다
   wiped?: boolean; //Erase 버튼으로 지운 상자 (12-03). Delete 하면 그 자리를 원본으로 되돌린다 (마스크가 없어도)
   angle?: number; //원본 줄의 기울기(도, 시계 방향 +). 렌더 때 이만큼 돌려서 찍는다
   user?: boolean; //＋ 로 직접 그린 상자. DETECT 를 다시 해도 남는다
@@ -787,16 +788,18 @@ const setErased = (page: string, image: string) => {
     const translating = Promise.allSettled(requests).then(settle);   //하나가 실패해도 나머지 번역은 살린다
 
     for (const [i, page] of targets.entries()) {
-      if (reused.has(page) && inpaintedImgs[page]) continue;
+      const left = detected[page].filter((c) => c.unerased && !added[page]?.some((a) => a.id === c.id));   //읽었지만 아직 안 지운 상자 (CHAT 이 읽은 상자, 12-10)
+      if (reused.has(page) && inpaintedImgs[page] && !left.length) continue;
       setProgress(`Inpainting ${i + 1}/${targets.length}...`);
-      erasedNow[page] = added[page] ? await handle_inpaint(inpaintModel, page, added[page], inpaintedImgs[page]) : await handle_inpaint(inpaintModel, page, detected[page]);
+      const more = added[page] || (reused.has(page) && inpaintedImgs[page]);   //지운 그림 위에 몇 상자만 더 지우는 쪽
+      erasedNow[page] = more ? await handle_inpaint(inpaintModel, page, [...(added[page] ?? []), ...left], inpaintedImgs[page]) : await handle_inpaint(inpaintModel, page, detected[page]);
     }
 
     setProgress("Waiting for translation...");
     const { translations, error } = await translating;
     const done: PageContents = {};
     for (const [pi, page] of targets.entries()) {
-      done[page] = applyTranslations(detected[page], (c) => translations[gid(pi, c.id)]).map(({ hold, ...c }) => c);   //Agent detect 상자도 이제 그린다 (hold 뗌)
+      done[page] = applyTranslations(detected[page], (c) => translations[gid(pi, c.id)]).map(({ hold, unerased, ...c }) => c);   //Agent detect 상자도 이제 그린다 (hold 뗌). 지웠으니 unerased 도 뗀다
     }
     //설정의 효과음 그리기에서 Codex 를 고른 크기의 효과음은 Codex 가 원본 상자에서 지우기·그리기를 한 번에 한다 (12-02). 같은 번역문으로 이미 그린 것은 다시 안 그린다
     //모든 쪽을 한꺼번에 보낸다: 상자 수가 고르게 6묶음 이하로 묶어 (요청 6개). 동시에 도는 수는 백엔드가 32개로 막는다
@@ -982,7 +985,7 @@ const setErased = (page: string, image: string) => {
         URL.revokeObjectURL(restored);
         setErased(page, image);
         erased = image;
-        editMany([c.id], { wiped: true });
+        editMany([c.id], { wiped: true, unerased: undefined });
       }
       setProgress(`Erase done · ${boxes.length}`);
     } catch (e) { setProgress(`Erase error: ${(e as Error).message}`); }

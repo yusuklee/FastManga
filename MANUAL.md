@@ -97,6 +97,12 @@ English | [한국어](docs/MANUAL_ko.md) | [简体中文](docs/MANUAL_zh-CN.md) 
 - OCR is the model that reads the text. The default is HAYAI. For long passages, switching to PaddleOCR is recommended.
 ![Settings: models](manual/settings_models.webp)
 
+- **Thresholds** (Models tab) = how sure the detector must be to keep a box. Defaults: Text 0.25 · Sound effects 0.4 (0.1 – 0.95).
+- Lower → finds more, but also picks up things that are not letters. Higher → fewer wrong boxes, but misses more.
+- Sound effects are missed → lower Sound effects (e.g. 0.3). Decorations are erased as sound effects → raise it (e.g. 0.5).
+- Applies from the next **PROCESS**. Pages already processed keep their boxes: press **Reset page**, then PROCESS again.
+![Settings: thresholds](manual/settings_thresholds.webp)
+
 ## 12. Extras
 - The arrow keys turn the page, and **F** shows the page full screen.
 - **REPEAT** turns the pages automatically. You can set the interval, and it goes back to the first page when it reaches the end.

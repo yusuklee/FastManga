@@ -191,7 +191,7 @@ def add_boxes(name, page, positions):
             x0, y0, x1, y1 = max(0, min(a, c2)), max(0, min(b, e)), min(W, max(a, c2)), min(H, max(b, e))
             if x1 - x0 < 4 or y1 - y0 < 4:
                 raise ValueError(f"box {list(p)} is too small or outside the page ({W}x{H})")
-            boxes.append({"id": next_id, "pos": [x0, y0, x1, y1], "word": "", "page": 1, "bubble": None, "user": True, "sfx": True})
+            boxes.append({"id": next_id, "pos": [x0, y0, x1, y1], "word": "", "page": 1, "bubble": None, "user": True, "sfx": True, "unerased": True})   # unerased = 읽어도 아직 안 지운 상자 (12-10): PROCESS 가 이 상자를 더 지우고 표시를 뗀다
             added.append({"id": next_id, "pos": [x0, y0, x1, y1]})
             next_id += 1
         save_meta(d, meta)
@@ -225,6 +225,8 @@ def read_boxes(name, page, ids=None, ocr="hayai"):
             elif c["id"] in got:
                 r = got[c["id"]]
                 keep = {k: c[k] for k in STYLE if k in c}
+                if c.get("unerased") or ((not c.get("mask") or c.get("unread")) and not c.get("wiped")):   # 여기서 처음 읽은 상자는 아직 안 지웠다 (CHAT 은 읽기만 한다)
+                    keep["unerased"] = True
                 if c.get("translated") and c.get("word") == r.get("word"):   # 원문이 그대로면 번역도 그대로
                     keep["translated"] = c["translated"]
                 out.append({**r, **keep})
@@ -373,6 +375,7 @@ def set_words(name, page, words):
             if not c.get("mask") or c.get("unread"):   # 안 읽은 상자 (마스크가 없거나, 에이전트가 마스크만 칠해 둔 상자)
                 c["agent"] = True   # 안 읽은 상자에 에이전트가 원문을 넣었다 (Agent detect, 12-02) → PROCESS 가 OCR 하지 않는다
                 c["hold"] = True    # 원문·번역만 채우고 그리지는 않는다. PROCESS 나 Render 를 누르면 화면이 뗀다
+                c["unerased"] = True   # 아직 안 지운 상자 (12-10)
                 _size(c)
         save_meta(d, meta)
     return len(texts)
@@ -560,6 +563,7 @@ def erase(name, page, ids=None, model="lama"):
         out = inpaint.inpaint_lama(base, targets, tile=2048 if model == "flux" else None, model=model, original=original)   # FLUX 는 상자를 안 쪼개게 조각을 크게. 마스크가 없는 상자는 원본에서 글자 마스크를 만들고(12-09), 후보가 없으면 상자 전체
         for c in targets:
             c["wiped"] = True
+            c.pop("unerased", None)
         _save_erased(d, meta, file, out)
         save_meta(d, meta)
     return len(targets)
